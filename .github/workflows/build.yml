@@ -2,10 +2,12 @@ name: Build IPA
 on:
   push:
   workflow_dispatch:
+permissions:
+  contents: write
 jobs:
   ipa:
     runs-on: macos-latest
-    timeout-minutes: 25
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
       - run: brew install xcodegen && xcodegen generate
@@ -17,6 +19,21 @@ jobs:
           xcodebuild -project MayAnhSach.xcodeproj -scheme MayAnhSach -configuration Release \
             -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build \
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build | tee build.log
+      - name: Show errors
+        if: failure()
+        run: grep -E "error:" build.log | sort -u || true
+      - name: Package
+        run: |
+          mkdir Payload
+          cp -R build/Build/Products/Release-iphoneos/MayAnhSach.app Payload/
+          zip -qry MayAnhSach.ipa Payload
+      - uses: actions/upload-artifact@v4
+        with: {name: MayAnhSach-ipa, path: MayAnhSach.ipa, if-no-files-found: error}
+      - name: Release
+        env: {GH_TOKEN: "${{ github.token }}"}
+        run: |
+          gh release view ban-moi-nhat >/dev/null 2>&1 || gh release create ban-moi-nhat --title "Máy ảnh sạch" --notes "File IPA chưa ký, cài bằng Sideloadly." --target "$GITHUB_SHA"
+          gh release upload ban-moi-nhat MayAnhSach.ipa --clobber
       - name: Simulator self test
         continue-on-error: true
         timeout-minutes: 12
@@ -32,16 +49,8 @@ jobs:
           for i in $(seq 60); do sleep 4; grep -q "SELFTEST DONE" run.log && break; done
           sleep 5; xcrun simctl io $ID screenshot screen.png
           grep SELFTEST run.log || tail -40 run.log
-      - uses: actions/upload-artifact@v4
+      - name: Upload screenshot
         if: always()
-        with: {name: self-test, path: "screen.png\nrun.log", if-no-files-found: ignore}
-      - name: Show errors
-        if: failure()
-        run: grep -E "error:" build.log | sort -u || true
-      - name: Package
-        run: |
-          mkdir Payload
-          cp -R build/Build/Products/Release-iphoneos/MayAnhSach.app Payload/
-          zip -qry MayAnhSach.ipa Payload
-      - uses: actions/upload-artifact@v4
-        with: {name: MayAnhSach-ipa, path: MayAnhSach.ipa, if-no-files-found: error}
+        continue-on-error: true
+        env: {GH_TOKEN: "${{ github.token }}"}
+        run: gh release upload ban-moi-nhat screen.png run.log --clobber
