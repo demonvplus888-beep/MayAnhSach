@@ -16,6 +16,17 @@ final class StyleRenderer {
 
     static func data(_ s: Style, hlg: Bool, amount: Double) -> Data { s.cube(hlg: hlg, amount: Float(amount)).withUnsafeBytes { Data($0) } }
 
+    private static let small = CIContext(options: [.cacheIntermediates: false, .name: "tiny"])
+
+    /// Bản bé xíu đã làm mờ của khung hình
+    static func tiny(_ p: CVPixelBuffer) -> CGImage? {
+        let k = 64 / CGFloat(max(CVPixelBufferGetWidth(p), CVPixelBufferGetHeight(p)))
+        let image = CIImage(cvPixelBuffer: p).transformed(by: CGAffineTransform(scaleX: k, y: k))
+        let area = image.extent.integral
+        let soft = image.clampedToExtent().applyingGaussianBlur(sigma: 1.6).cropped(to: area)
+        return small.createCGImage(soft, from: area, format: .RGBA8, colorSpace: CGColorSpace(name: CGColorSpace.sRGB)!)
+    }
+
     private func target(like p: CVPixelBuffer) -> CVPixelBuffer? {
         let now = [CVPixelBufferGetWidth(p), CVPixelBufferGetHeight(p), Int(CVPixelBufferGetPixelFormatType(p))]
         if now != shape || pool == nil {

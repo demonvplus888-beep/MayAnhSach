@@ -4,7 +4,9 @@ import SwiftUI
 
 /// Hiện khung hình ngang của cảm biến, xoay 90° thành dọc.
 struct PreviewView: UIViewRepresentable {
+    let finder: AVCaptureVideoPreviewLayer
     let layer: AVSampleBufferDisplayLayer
+    let native: Bool
     let mirrored: Bool
     let onButton: () -> Void
 
@@ -15,6 +17,8 @@ struct PreviewView: UIViewRepresentable {
         v.video = layer
         layer.videoGravity = .resizeAspectFill
         v.layer.addSublayer(layer)
+        v.finder = finder
+        v.layer.addSublayer(finder)
         // Nút âm lượng và nút Điều khiển camera cũng chụp được
         if #available(iOS 17.2, *) {
             let press = onButton
@@ -27,11 +31,16 @@ struct PreviewView: UIViewRepresentable {
 
     func updateUIView(_ v: Host, context: Context) {
         v.mirrored = mirrored
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        finder.isHidden = !native
+        CATransaction.commit()
         v.setNeedsLayout()
     }
 
     final class Host: UIView {
-        var video: AVSampleBufferDisplayLayer?
+        var video: CALayer?
+        var finder: AVCaptureVideoPreviewLayer?
         var mirrored = false
 
         override func layoutSubviews() {
@@ -39,6 +48,7 @@ struct PreviewView: UIViewRepresentable {
             guard let video else { return }
             CATransaction.begin()
             CATransaction.setDisableActions(true)
+            finder?.frame = bounds
             video.setAffineTransform(.identity)
             video.bounds = CGRect(x: 0, y: 0, width: bounds.height, height: bounds.width)
             video.position = CGPoint(x: bounds.midX, y: bounds.midY)
@@ -51,7 +61,7 @@ struct PreviewView: UIViewRepresentable {
 
 /// Bản mờ của khung hình phủ kín phía sau, để màn hình không còn mảng đen.
 struct Backdrop: UIViewRepresentable {
-    let layer: AVSampleBufferDisplayLayer
+    let layer: CALayer
     let mirrored: Bool
 
     func makeUIView(context: Context) -> PreviewView.Host {
@@ -60,11 +70,8 @@ struct Backdrop: UIViewRepresentable {
         v.clipsToBounds = true
         v.isUserInteractionEnabled = false
         v.video = layer
-        layer.videoGravity = .resizeAspectFill
+        layer.contentsGravity = .resizeAspectFill
         v.layer.addSublayer(layer)
-        let blur = UIVisualEffectView(effect: UIBlurEffect(style: .dark))
-        blur.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-        v.addSubview(blur)
         return v
     }
 

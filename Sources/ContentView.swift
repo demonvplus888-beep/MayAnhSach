@@ -11,7 +11,7 @@ struct ContentView: View {
                 if cam.denied {
                     DeniedView().frame(width: geo.size.width, height: geo.size.height)
                 } else {
-                    Backdrop(layer: cam.backdrop, mirrored: cam.isFront)
+                    Backdrop(layer: cam.glow, mirrored: cam.isFront)
                         .frame(width: geo.size.width, height: geo.size.height)
                     Color.black.opacity(0.45)
                     Finder()
@@ -132,7 +132,7 @@ struct TopBar: View {
                     cam.live.toggle()
                     cam.reload()
                 }
-                IconButton(icon: cam.night ? "moon.fill" : "moon", label: "Chụp đêm", on: cam.night) { cam.night.toggle() }
+                IconButton(icon: cam.night ? "moon.fill" : "moon", label: "Chụp đêm", on: cam.night) { cam.night.toggle(); cam.reload() }
             }
             if cam.mode.isVideo, !cam.isRecording { FormatButtons() }
             Spacer()
@@ -226,12 +226,18 @@ struct Finder: View {
     var body: some View {
         GeometryReader { geo in
             ZStack {
-                PreviewView(layer: cam.display, mirrored: cam.isFront, onButton: { cam.shutter() })
-                // Che lúc camera đổi định dạng, để mắt không thấy hình đứng hay nhảy cỡ
-                Rectangle().fill(.regularMaterial)
-                    .opacity(cam.switching ? 1 : 0)
-                    .animation(.easeInOut(duration: cam.switching ? 0.12 : 0.28), value: cam.switching)
-                    .allowsHitTesting(false)
+                PreviewView(finder: cam.finder, layer: cam.display, native: cam.native, mirrored: cam.isFront, onButton: { cam.shutter() })
+                // Che lúc camera đổi định dạng bằng chính hình cuối đã làm mờ, để mắt không thấy hình đứng hay nhảy cỡ
+                if let c = cam.cover {
+                    Image(uiImage: c)
+                        .resizable()
+                        .interpolation(.high)
+                        .scaledToFill()
+                        .frame(width: geo.size.width, height: geo.size.height)
+                        .clipped()
+                        .allowsHitTesting(false)
+                        .transition(.opacity)
+                }
                 if cam.grid { GridLines().stroke(Color.white.opacity(0.35), lineWidth: 0.7) }
                 if cam.grid, !cam.editing { LevelView() }
                 if cam.editing { marks(geo.size) }

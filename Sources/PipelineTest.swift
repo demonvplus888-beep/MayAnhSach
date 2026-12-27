@@ -29,6 +29,7 @@ enum PipelineTest {
         }
 
         out += styles() + ghosts()
+        out.append(await earlySound())
 
         for (hdr, slow, name) in [(false, 1, "Video HD"), (true, 1, "Video HDR 10 bit"), (false, 4, "Quay chậm")] {
             let made = await movie(hdr: hdr, slow: slow)
@@ -83,6 +84,24 @@ enum PipelineTest {
         let c = Healer.circle(spot, width: w, height: h, zoom: 1)
         let o = c.y * ctx.bytesPerRow + c.x * 4
         return Int(raw[o + 2]) > Int(raw[o + 1]) + 15
+    }
+
+    /// Tiếng tới trước hình 1 giây (do chống rung giữ hình lại) thì vẫn không được mất tiếng đoạn đầu
+    private static func earlySound() async -> CheckLine {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mov")
+        guard let r = try? Recorder(url: url, width: 1280, height: 720, angle: 90, fps: 30, slow: 1, hdr: false, prores: false, sound: true) else {
+            return CheckLine(ok: false, text: "Tiếng tới trước hình: không tạo được bộ ghi")
+        }
+        for i in 0..<75 {
+            if let a = tone(index: i) { r.appendAudio(a) }
+            if i >= 30, let p = pixels(1280, 720, hdr: false, level: 90), let b = sample(p, index: i - 30, rate: 30) { r.appendVideo(b) }
+            try? await Task.sleep(nanoseconds: 30_000_000)
+        }
+        _ = await withCheckedContinuation { (c: CheckedContinuation<Bool, Never>) in r.finish { c.resume(returning: $0) } }
+        let range = try? await AVURLAsset(url: url).loadTracks(withMediaType: .audio).first?.load(.timeRange)
+        try? FileManager.default.removeItem(at: url)
+        let start = range?.start.seconds ?? 9, length = range?.duration.seconds ?? 0
+        return CheckLine(ok: start < 0.1 && length > 2, text: "Tiếng tới trước hình: tiếng bắt đầu ở \(String(format: "%.2f", start)) giây, dài \(String(format: "%.1f", length)) giây")
     }
 
     /// Đổ bộ lọc bằng GPU rồi so từng ô màu với công thức

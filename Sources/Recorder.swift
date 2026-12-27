@@ -7,6 +7,7 @@ final class Recorder {
     private let video: AVAssetWriterInput
     private var audio: AVAssetWriterInput?
     private var origin: CMTime?
+    private var early: [CMSampleBuffer] = []   // tiếng tới trước khung hình đầu tiên
     private let slow: Int32
     private var broken = false
     let url: URL
@@ -68,6 +69,9 @@ final class Recorder {
         if origin == nil {
             origin = time
             writer.startSession(atSourceTime: time)
+            let kept = early.filter { CMTimeCompare(CMSampleBufferGetPresentationTimeStamp($0), time) >= 0 }
+            early = []
+            kept.forEach(appendAudio)
         }
         guard video.isReadyForMoreMediaData, let origin else { return }
         if slow == 1 { video.append(buffer); return }
@@ -80,7 +84,13 @@ final class Recorder {
     }
 
     func appendAudio(_ buffer: CMSampleBuffer) {
-        guard origin != nil, writer.status == .writing, let audio, audio.isReadyForMoreMediaData else { return }
+        guard writer.status == .writing, let audio else { return }
+        if origin == nil {
+            // Hình qua chống rung nên tới sau tiếng: giữ lại để không mất tiếng đoạn đầu
+            if early.count < 100 { early.append(buffer) }
+            return
+        }
+        guard audio.isReadyForMoreMediaData else { return }
         audio.append(buffer)
     }
 

@@ -213,6 +213,23 @@ do {
         let t = q.log.suffix(25)
         check(t.max()! - t.min()! < 0.1, "Chống cháy: đứng yên thì không chập chờn, dao động \(String(format: "%.2f", t.max()! - t.min()!)) EV")
     }
+    // Khung hình tới trễ 1 giây, như khi chống rung mạnh: không được hạ quá tay
+    func lagged(_ lag: Double, naive: Bool) -> Float {
+        var g = ExposureGuard(), past: [(Double, Float)] = [(-9, 0)], low: Float = 0, t = 0.0
+        while t < 12 {
+            let taken = t - lag, real = past.last { $0.0 <= taken }!.1
+            if taken > 0, naive ? Int(t * 30) % 4 == 0 : g.wants(taken) {
+                let v: [(Float, Float)] = [(0.5, 0.45), (0.4, 0.3), (0.1, 2.1)].map { ($0.0, hlg($0.1 * powf(2, real))) }
+                let l = Light(clipped: v.filter { $0.1 >= Clip.hdrFull }.reduce(0) { $0 + $1.0 }, near: v.filter { $0.1 >= Clip.hdrNear }.reduce(0) { $0 + $1.0 }, middle: v[0].1, hdr: true)
+                let b = naive ? g.step(l, dt: 0.13) : g.look(l, taken: taken, clock: t)
+                past.append((t, b)); low = min(low, b)
+            }
+            t += 1 / 30.0
+        }
+        return low
+    }
+    let old = lagged(1, naive: true), now = lagged(1, naive: false), ideal = lagged(0.03, naive: false)
+    check(now > ideal - 0.3, "Chống cháy khi hình trễ 1 giây: hạ \(String(format: "%.2f", -now)) EV, không trễ là \(String(format: "%.2f", -ideal)), cách cũ \(String(format: "%.2f", -old))")
     let leave = run({ $0 < 6 ? [(0.88, 0.2), (0.12, 1.9)] : [(0.9, 0.2), (0.1, 0.4)] }, seconds: 14)
     check(leave.log.last! == 0, "Chống cháy: hết đèn thì trả lại độ sáng")
 }

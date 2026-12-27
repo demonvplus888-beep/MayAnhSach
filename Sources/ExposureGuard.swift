@@ -23,18 +23,33 @@ struct ExposureGuard {
     private(set) var bias: Float = 0
     private var startClip: Float = 0
     private var stuck = false
+    private var seen = -1.0      // khung hình đã đo gần nhất
+    private var changed = -1.0   // lần đổi sáng gần nhất
 
     static let high: Float = 0.0025   // bóng đèn nhỏ cỡ 0,4% khung hình cũng phải nhận ra
     static let low: Float = 0.0012
 
     mutating func reset() { self = ExposureGuard() }
 
+    /// Nên đo khung hình chụp lúc `taken` không? Khung hình có thể tới trễ: phải đợi thấy kết quả của lần chỉnh trước
+    /// rồi mới chỉnh tiếp, nếu không sẽ hạ sáng quá tay.
+    func wants(_ taken: Double) -> Bool { abs(taken - seen) >= 0.12 && taken > changed + 0.05 }
+
+    /// `clock` là giờ hiện tại, cùng đồng hồ với `taken`
+    mutating func look(_ l: Light, taken: Double, clock: Double) -> Float {
+        let old = bias, dt = seen < 0 ? 0.12 : min(0.25, max(0.03, abs(taken - seen)))
+        seen = taken
+        let now = step(l, dt: Float(dt))
+        if abs(now - old) > 0.001 { changed = clock }
+        return now
+    }
+
     /// dt: giây
     mutating func step(_ l: Light, dt: Float) -> Float {
         // Độ sáng của cảnh nếu không hạ, để cảnh tối không bị kéo xuống quá tay
         let scene: Float = l.hdr ? l.middle - bias * 0.14 : l.middle * powf(2, -bias * 0.45)
-        let dark: Float = l.hdr ? 0.28 : 0.08, dim: Float = l.hdr ? 0.40 : 0.18
-        var floor: Float = scene < dark ? -0.8 : (scene < dim ? -1.3 : -2)
+        let dark: Float = l.hdr ? 0.30 : 0.15, dim: Float = l.hdr ? 0.50 : 0.42
+        var floor: Float = scene < dark ? -0.35 : (scene < dim ? -0.6 : -1.5)
 
         if bias > -0.05 {
             startClip = l.clipped
@@ -46,7 +61,7 @@ struct ExposureGuard {
         // Bóng đèn quá chói: hạ thêm cũng không bớt cháy, chỉ làm tối cả hình.
         // Vùng cháy nhỏ thường là đèn, vùng lớn thường là cửa sổ hay bầu trời nên thử hạ sâu hơn
         let small = startClip < 0.03
-        let rest: Float = small ? -0.5 - 0.2 * min(1, startClip / 0.01) : -0.7
+        let rest: Float = small ? -0.45 - 0.2 * min(1, startClip / 0.01) : -0.7
         if bias <= (small ? rest : -1.3), l.clipped > startClip * 0.75 { stuck = true }
         if stuck { floor = max(floor, rest) }
 
