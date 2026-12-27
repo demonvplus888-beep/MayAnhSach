@@ -1,10 +1,16 @@
 import Foundation
 
-/// Chỉnh nhẹ sau khi chụp: nâng vùng tối, tăng nét
+/// Chỉnh sau khi chụp: nâng vùng tối, tăng nét, bộ lọc màu, xoá bóng đèn
 struct Look: Codable, Equatable {
     var lift = 0.0
     var sharpen = 0.0
-    var isEmpty: Bool { lift < 0.02 && sharpen < 0.02 }
+    // Để trống được, vì file của bản cũ không có các mục này
+    var style: Style?
+    var amount: Double?
+    var ghost: Bool?
+    var filter: Style { (amount ?? 1) > 0.01 ? style ?? .none : .none }
+    /// Không đổi màu, không đổi nét
+    var isEmpty: Bool { lift < 0.02 && sharpen < 0.02 && filter == .none }
 }
 
 /// Một lần chụp hoặc quay đang chờ lưu

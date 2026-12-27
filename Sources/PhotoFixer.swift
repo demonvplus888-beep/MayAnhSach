@@ -21,7 +21,7 @@ enum PhotoFixer {
         guard let source = CGImageSourceCreateWithData(data as CFData, nil),
               let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else { return nil }
         let props = (CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any]) ?? [:]
-        if flaws.isEmpty { return Opened(source: source, image: tune(image, look), props: props) }
+        if flaws.isEmpty { return Opened(source: source, image: finish(image, look, zoom: zoom), props: props) }
         let w = image.width, h = image.height
         var space = image.colorSpace ?? CGColorSpaceCreateDeviceRGB()
         if space.model != .rgb || !space.supportsOutput { space = CGColorSpaceCreateDeviceRGB() }
@@ -38,14 +38,51 @@ enum PhotoFixer {
             Healer.healAll(flaws.spots, in: [Layer(map: map, scale: 1)], zoom: zoom)
         }
         guard let result = ctx.makeImage() else { return nil }
-        return Opened(source: source, image: tune(result, look), props: props)
+        return Opened(source: source, image: finish(result, look, zoom: zoom), props: props)
     }
 
-    /// Nâng vùng tối và tăng nét nhẹ
-    private static func tune(_ image: CGImage, _ look: Look) -> CGImage {
-        if look.isEmpty { return image }
+    /// Bản thu nhỏ để tìm bóng đèn
+    private static func ghosts(_ image: CGImage, zoom: Double) -> [Ghost] {
+        let long = max(image.width, image.height), k = min(1, 1008 / Double(long))
+        let w = Int(Double(image.width) * k), h = Int(Double(image.height) * k)
+        guard w > 64, h > 64, let ctx = canvas(w, h, like: image) else { return [] }
+        ctx.interpolationQuality = .high
+        ctx.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
+        guard let map = bitmap(ctx) else { return [] }
+        return GhostFixer.find(map, zoom: zoom)
+    }
+
+    private static func canvas(_ w: Int, _ h: Int, like image: CGImage) -> CGContext? {
+        var space = image.colorSpace ?? CGColorSpaceCreateDeviceRGB()
+        if space.model != .rgb || !space.supportsOutput { space = CGColorSpaceCreateDeviceRGB() }
+        return CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0, space: space,
+                         bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)
+    }
+
+    private static func bitmap(_ ctx: CGContext) -> Bitmap<UInt8>? {
+        ctx.data.map { Bitmap<UInt8>(base: $0.assumingMemoryBound(to: UInt8.self), width: ctx.width, height: ctx.height,
+                                     row: ctx.bytesPerRow, stride: 4, channels: 3) }
+    }
+
+    /// Xoá bóng đèn, nâng vùng tối, tăng nét, rồi đổ bộ lọc màu
+    private static func finish(_ image: CGImage, _ look: Look, zoom: Double) -> CGImage {
+        let found = look.ghost == true ? ghosts(image, zoom: zoom) : []
+        if look.isEmpty, found.isEmpty { return image }
+        let space = image.colorSpace ?? CGColorSpaceCreateDeviceRGB()
         var out = CIImage(cgImage: image)
         let area = out.extent
+        for g in found {
+            // Chỉ sửa đúng mảnh có bóng, phần còn lại của ảnh giữ nguyên
+            guard let p = GhostFixer.area(g, width: image.width, height: image.height),
+                  let piece = image.cropping(to: CGRect(x: p.x, y: p.y, width: p.w, height: p.h)),
+                  let ctx = canvas(p.w, p.h, like: image) else { continue }
+            ctx.draw(piece, in: CGRect(x: 0, y: 0, width: p.w, height: p.h))
+            guard let map = bitmap(ctx) else { continue }
+            GhostFixer.remove(g, in: map, x0: p.x, y0: p.y, width: image.width, height: image.height)
+            guard let done = ctx.makeImage() else { continue }
+            out = CIImage(cgImage: done).transformed(by: CGAffineTransform(translationX: CGFloat(p.x), y: CGFloat(image.height - p.y - p.h)))
+                .composited(over: out).cropped(to: area)
+        }
         if look.lift >= 0.02 {
             let f = CIFilter.highlightShadowAdjust()
             f.inputImage = out.clampedToExtent()
@@ -61,12 +98,26 @@ enum PhotoFixer {
             f.intensity = Float(look.sharpen)
             out = f.outputImage?.cropped(to: area) ?? out
         }
-        return context.createCGImage(out, from: area, format: .RGBA8, colorSpace: image.colorSpace ?? CGColorSpaceCreateDeviceRGB()) ?? image
+        if look.filter != .none {
+            let f = CIFilter.colorCubeWithColorSpace()
+            f.inputImage = out
+            f.cubeDimension = Float(Style.size)
+            f.cubeData = StyleRenderer.data(look.filter, hlg: false, amount: look.amount ?? 1)
+            f.colorSpace = space
+            out = f.outputImage?.cropped(to: area) ?? out
+        }
+        return context.createCGImage(out, from: area, format: .RGBA8, colorSpace: space) ?? image
     }
 
     /// Ảnh thường: giữ EXIF, mã ghép Live Photo và bản đồ sáng HDR.
     static func fix(_ data: Data, flaws: Flaws, zoom: Double, look: Look = Look()) -> Data? {
-        if flaws.isEmpty, look.isEmpty { return data }
+        if flaws.isEmpty, look.isEmpty {
+            // Không phải sửa gì thì trả lại đúng file gốc
+            guard look.ghost == true else { return data }
+            let small: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceThumbnailMaxPixelSize: 1008]
+            guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+                  let tiny = CGImageSourceCreateThumbnailAtIndex(source, 0, small as CFDictionary), !ghosts(tiny, zoom: zoom).isEmpty else { return data }
+        }
         guard let o = open(data, flaws: flaws, zoom: zoom, look: look) else { return nil }
         return encode(o.image, props: o.props) { dest in
             var kinds: [CFString] = [kCGImageAuxiliaryDataTypeHDRGainMap]
@@ -179,7 +230,7 @@ enum PhotoFixer {
     // MARK: Chụp đêm
 
     /// Căn các ảnh theo ảnh đầu rồi lấy trung bình để giảm nhiễu.
-    static func night(_ shots: [Data], flaws: Flaws, zoom: Double) -> Data? {
+    static func night(_ shots: [Data], flaws: Flaws, zoom: Double, look: Look = Look()) -> Data? {
         guard let head = shots.first, let first = open(head, flaws: flaws, zoom: zoom) else { return nil }
         let base = CIImage(cgImage: first.image)
         let area = base.extent
@@ -218,7 +269,7 @@ enum PhotoFixer {
         let space = first.image.colorSpace ?? CGColorSpaceCreateDeviceRGB()
         guard let toned = tone.outputImage?.cropped(to: area),
               let result = context.createCGImage(toned, from: area, format: .RGBA8, colorSpace: space) else { return nil }
-        return encode(result, props: first.props)
+        return encode(finish(result, look, zoom: zoom), props: first.props)
     }
 
     /// Chỗ nào khác hẳn ảnh đầu (người, xe đang chạy) thì giữ ảnh đầu để không bị bóng ma.

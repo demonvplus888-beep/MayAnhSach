@@ -125,7 +125,7 @@ final class Saver {
         let movie = shot.live.map { Vault.url(shot, $0) }
         if shot.attempts > 2 { return (first, movie, "Đã lưu ảnh gốc, chưa xử lý được.") }
         if shot.kind == .night {
-            if let d = autoreleasepool(invoking: { PhotoFixer.night(raw, flaws: shot.flaws, zoom: shot.zoom) }) { return (d, nil, "") }
+            if let d = autoreleasepool(invoking: { PhotoFixer.night(raw, flaws: shot.flaws, zoom: shot.zoom, look: shot.look) }) { return (d, nil, "") }
             return (first, nil, "Chưa ghép được ảnh đêm, đã lưu một tấm.")
         }
         var note = ""
@@ -137,8 +137,8 @@ final class Saver {
         if fixed == nil { fixed = autoreleasepool { PhotoFixer.fix(first, flaws: shot.flaws, zoom: shot.zoom, look: shot.look) } }
         if fixed == nil { note = "Đã lưu ảnh gốc, chưa xử lý được." }
         guard let movie else { return (fixed ?? first, nil, note) }
-        if shot.flaws.isEmpty { return (fixed ?? first, movie, note) }
-        let clean = await LiveFixer.fixInTime(movie, flaws: shot.flaws, zoom: shot.zoom)
+        if shot.flaws.isEmpty, shot.look.filter == .none { return (fixed ?? first, movie, note) }
+        let clean = await LiveFixer.fixInTime(movie, flaws: shot.flaws, zoom: shot.zoom, look: shot.look)
         return (fixed ?? first, clean ?? movie, note)
     }
 

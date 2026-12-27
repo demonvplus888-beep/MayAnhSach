@@ -24,7 +24,7 @@ jobs:
             && /tmp/xg/xcodegen/bin/xcodegen generate || { brew install xcodegen && xcodegen generate; }
           nohup bash Tests/prepare.sh > prepare.log 2>&1 &
       - name: Unit test
-        run: swiftc -O -wmo Sources/Healer.swift Sources/Halo.swift Sources/Vault.swift Sources/ExposureGuard.swift Tests/main.swift -o /tmp/t && /tmp/t
+        run: swiftc -O -wmo Sources/Healer.swift Sources/Halo.swift Sources/Vault.swift Sources/ExposureGuard.swift Sources/Style.swift Sources/GhostFixer.swift Tests/main.swift -o /tmp/t && /tmp/t
       - name: Build
         run: |
           set -o pipefail
@@ -54,4 +54,18 @@ jobs:
         if: always()
         continue-on-error: true
         env: {GH_TOKEN: "${{ github.token }}"}
-        run: gh release upload ban-moi-nhat screen-photo.png screen-video.png screen-settings.png run.log --clobber
+        run: for f in run.log killed.mov; do [ -f $f ] && mv $f ${{ matrix.os }}-$f; done; gh release upload ban-moi-nhat ${{ matrix.os }}-* screen-photo.png screen-video.png screen-settings.png screen-styles.png --clobber
+  # Quay liền 30 phút theo thời gian thật, chạy riêng để không giữ chân bản IPA
+  long:
+    runs-on: macos-15
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v4
+      - name: Prepare
+        run: |
+          curl -fsSL -o /tmp/xg.zip https://github.com/yonaskolb/XcodeGen/releases/latest/download/xcodegen.zip && unzip -q /tmp/xg.zip -d /tmp/xg \
+            && /tmp/xg/xcodegen/bin/xcodegen generate || { brew install xcodegen && xcodegen generate; }
+          bash Tests/prepare.sh > prepare.log 2>&1
+      - name: Long recording
+        timeout-minutes: 60
+        run: bash Tests/simulator.sh long

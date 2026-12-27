@@ -8,10 +8,11 @@ struct SettingsView: View {
             List {
                 Section {
                     Toggle("Chống cháy đèn", isOn: $cam.guardLight)
+                    Toggle("Xoá bóng đèn trong ảnh", isOn: $cam.fixGhost)
                     Toggle("Lưới và thước cân ngang", isOn: $cam.grid)
                     Toggle("3× bằng cam tele", isOn: $cam.useTele)
                 } footer: {
-                    Text("Bình thường nút 3× dùng cam chính nên không có vết. Cam tele nét hơn nhưng có thể còn lộ vết hỏng.")
+                    Text("Bóng đèn là đốm xanh do kính ống phản xạ, thường nằm đối diện với đèn. App chỉ xoá khi chắc chắn, và chỉ trong ảnh.\n\nBình thường nút 3× dùng cam chính nên không có vết. Cam tele nét hơn nhưng có thể còn lộ vết hỏng.")
                 }
                 Section("File chưa lưu vào Ảnh") {
                     if cam.pending == 0 {

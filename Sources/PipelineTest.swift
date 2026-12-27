@@ -28,6 +28,8 @@ enum PipelineTest {
             add(false, "Không tạo được ảnh thử")
         }
 
+        out += styles() + ghosts()
+
         for (hdr, slow, name) in [(false, 1, "Video HD"), (true, 1, "Video HDR 10 bit"), (false, 4, "Quay chậm")] {
             let made = await movie(hdr: hdr, slow: slow)
             add(made != nil, "\(name): ghi được file")
@@ -81,6 +83,102 @@ enum PipelineTest {
         let c = Healer.circle(spot, width: w, height: h, zoom: 1)
         let o = c.y * ctx.bytesPerRow + c.x * 4
         return Int(raw[o + 2]) > Int(raw[o + 1]) + 15
+    }
+
+    /// Đổ bộ lọc bằng GPU rồi so từng ô màu với công thức
+    private static func styles() -> [CheckLine] {
+        var out: [CheckLine] = []
+        let renderer = StyleRenderer()
+        let tiles: [SIMD3<Float>] = [SIMD3(0.2, 0.2, 0.2), SIMD3(0.55, 0.35, 0.3), SIMD3(0.3, 0.5, 0.35), SIMD3(0.35, 0.4, 0.6), SIMD3(0.7, 0.65, 0.5), SIMD3(0.88, 0.88, 0.86)]
+        for hdr in [false, true] {
+            let kr: Float = hdr ? 0.2627 : 0.2126, kb: Float = hdr ? 0.0593 : 0.0722, kg = 1 - kr - kb
+            guard let p = pixels(1920, 1080, hdr: hdr, level: 0) else { continue }
+            CVBufferSetAttachment(p, kCVImageBufferYCbCrMatrixKey, hdr ? kCVImageBufferYCbCrMatrix_ITU_R_2020 : kCVImageBufferYCbCrMatrix_ITU_R_709_2, .shouldPropagate)
+            CVBufferSetAttachment(p, kCVImageBufferColorPrimariesKey, hdr ? kCVImageBufferColorPrimaries_ITU_R_2020 : kCVImageBufferColorPrimaries_ITU_R_709_2, .shouldPropagate)
+            CVBufferSetAttachment(p, kCVImageBufferTransferFunctionKey, hdr ? kCVImageBufferTransferFunction_ITU_R_2100_HLG : kCVImageBufferTransferFunction_ITU_R_709_2, .shouldPropagate)
+            // Ô xếp 3 cột 2 hàng, không đối xứng, để lộ ngay nếu hình bị lật
+            func each(_ b: CVPixelBuffer, _ body: (_ plane: Int, _ x: Int, _ y: Int, _ tile: Int, UnsafeMutableRawPointer) -> Void, step: Int) {
+                CVPixelBufferLockBaseAddress(b, [])
+                for plane in 0..<2 {
+                    let w = CVPixelBufferGetWidthOfPlane(b, plane), h = CVPixelBufferGetHeightOfPlane(b, plane), row = CVPixelBufferGetBytesPerRowOfPlane(b, plane)
+                    guard let base = CVPixelBufferGetBaseAddressOfPlane(b, plane) else { continue }
+                    for y in stride(from: 0, to: h, by: step) { for x in stride(from: 0, to: w, by: step) {
+                        body(plane, x, y, x * 3 / w + (y * 2 / h) * 3, base + y * row)
+                    } }
+                }
+                CVPixelBufferUnlockBaseAddress(b, [])
+            }
+            func code(_ v: SIMD3<Float>) -> SIMD3<Float> {
+                let y = kr * v.x + kg * v.y + kb * v.z
+                return SIMD3(16 + 219 * y, 128 + 224 * (v.z - y) / (2 * (1 - kb)), 128 + 224 * (v.x - y) / (2 * (1 - kr)))
+            }
+            let codes = tiles.map(code)
+            each(p, { plane, x, _, t, row in
+                func put(_ i: Int, _ v: Float) {
+                    if hdr { row.assumingMemoryBound(to: UInt16.self)[i] = UInt16((v * 4).rounded()) << 6 } else { row.assumingMemoryBound(to: UInt8.self)[i] = UInt8(v.rounded()) }
+                }
+                if plane == 0 { put(x, codes[t].x) } else { put(x * 2, codes[t].y); put(x * 2 + 1, codes[t].z) }
+            }, step: 1)
+            var worst: Float = 0, name = "", ok = true
+            let start = Date()
+            for s in Style.allCases where s != .none {
+                guard let q = renderer.apply(p, style: s, amount: 1) else { ok = false; break }
+                var sum = [SIMD3<Float>](repeating: .zero, count: 6), n = [SIMD3<Float>](repeating: .zero, count: 6)
+                each(q, { plane, x, _, t, row in
+                    func get(_ i: Int) -> Float { hdr ? Float(row.assumingMemoryBound(to: UInt16.self)[i] >> 6) / 4 : Float(row.assumingMemoryBound(to: UInt8.self)[i]) }
+                    if plane == 0 { sum[t].x += get(x); n[t].x += 1 } else { sum[t].y += get(x * 2); sum[t].z += get(x * 2 + 1); n[t].y += 1; n[t].z += 1 }
+                }, step: 9)
+                for t in 0..<6 {
+                    let d = sum[t] / n[t] - code(s.apply(tiles[t], hlg: hdr, amount: 1)), e = max(abs(d.x), abs(d.y), abs(d.z))
+                    if e > worst { worst = e; name = s.title }
+                }
+            }
+            let ms = Date().timeIntervalSince(start) * 1000 / 9
+            out.append(CheckLine(ok: ok && worst < 4, text: "Bộ lọc \(hdr ? "HDR 10 bit" : "8 bit"): GPU khớp công thức, lệch nhất \(String(format: "%.1f", worst))/255 \(name)"))
+            out.append(CheckLine(ok: true, text: "Bộ lọc \(hdr ? "HDR" : "HD"): \(String(format: "%.1f", ms)) ms mỗi khung"))
+        }
+        return out
+    }
+
+    /// Ảnh giả có đèn và bóng đèn, đi qua đúng đường xử lý ảnh thật
+    private static func ghosts() -> [CheckLine] {
+        let gx = 1.2 * (Double(w) * (0.5 + 0.069) - 560) + Double(w) * 0.569, gy = 1.1 * (Double(h) / 2 - 24 - 660) + Double(h) / 2 - 24, r = 120.0
+        func shot(_ ghost: Bool) -> Data? {
+            guard let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+                                      bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue), let raw = ctx.data?.assumingMemoryBound(to: UInt8.self) else { return nil }
+            for y in 0..<h { for x in 0..<w {
+                let o = y * ctx.bytesPerRow + x * 4, lamp = hypot(Double(x) - 560, Double(y) - 660) < r
+                let k = ghost ? 1 / (1 + exp((hypot(Double(x) - gx, Double(y) - gy) - r * 0.92) / 2)) : 0
+                for (c, (base, add)) in zip([150.0, 132, 104], [0.018, 0.042, 0.016]).enumerated() {
+                    raw[o + c] = lamp ? 255 : UInt8(min(255, pow(pow((base + Double((x / 40 + y / 40) % 2) * 6) / 255, 2.2) + add * k, 1 / 2.2) * 255))
+                }
+                raw[o + 3] = 255
+            } }
+            return ctx.makeImage().flatMap { PhotoFixer.encode($0, props: [kCGImagePropertyOrientation: 6]) }
+        }
+        func green(_ d: Data) -> Double {
+            guard let image = PhotoFixer.open(d, flaws: Flaws(), zoom: 1)?.image,
+                  let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+                                      bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { return 99 }
+            ctx.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
+            guard let raw = ctx.data?.assumingMemoryBound(to: UInt8.self) else { return 99 }
+            var s = 0.0
+            for j in -30..<30 { for i in -30..<30 {
+                let o = (Int(gy) + j) * ctx.bytesPerRow + (Int(gx) + i) * 4
+                s += Double(raw[o + 1]) - (Double(raw[o]) + Double(raw[o + 2])) / 2
+            } }
+            return s / 3600
+        }
+        guard let dirty = shot(true), let clean = shot(false) else { return [CheckLine(ok: false, text: "Bóng đèn: không tạo được ảnh thử")] }
+        let start = Date()
+        let fixed = PhotoFixer.fix(dirty, flaws: Flaws(), zoom: 3, look: Look(ghost: true))
+        let time = Date().timeIntervalSince(start), base = green(clean), was = green(dirty) - base, now = fixed.map { green($0) - base } ?? 99
+        let all = PhotoFixer.fix(dirty, flaws: Flaws(), zoom: 3, look: Look(lift: 0.2, sharpen: 0.5, style: .noir, amount: 1, ghost: true))
+        return [
+            CheckLine(ok: was > 6 && abs(now) < 2, text: "Bóng đèn trong ảnh: độ xanh từ \(String(format: "%.1f", was)) còn \(String(format: "%.1f", now)), \(String(format: "%.1f", time)) giây"),
+            CheckLine(ok: PhotoFixer.fix(clean, flaws: Flaws(), zoom: 3, look: Look(ghost: true)) == clean, text: "Bóng đèn: ảnh không có bóng thì giữ nguyên file gốc"),
+            CheckLine(ok: all.map { abs(green($0)) < 1.5 } ?? false, text: "Ảnh có bộ lọc Đen trắng đậm: hết màu, vẫn lưu được")
+        ]
     }
 
     static func demoFrame(wide: Bool) -> CMSampleBuffer? {

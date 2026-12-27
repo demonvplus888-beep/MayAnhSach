@@ -27,6 +27,7 @@ enum SelfTest {
             case "--t-recover-photo": await recoverPhotos()
             case "--t-denied": await denied()
             case "--t-allowed": await allowed()
+            case "--t-long": await long()
             default: break
             }
         }.value
@@ -84,6 +85,56 @@ enum SelfTest {
             let wait = Double(i + 1) / 30 - Date().timeIntervalSince(start)
             if wait > 0 { try? await Task.sleep(nanoseconds: UInt64(wait * 1e9)) }
         }
+    }
+
+    /// Bộ nhớ app đang chiếm, MB
+    private static func memory() -> Int {
+        var info = task_vm_info_data_t()
+        var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<natural_t>.size)
+        let r = withUnsafeMutablePointer(to: &info) {
+            $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) { task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &count) }
+        }
+        return r == KERN_SUCCESS ? Int(info.phys_footprint) / 1_048_576 : -1
+    }
+
+    /// Quay liền 30 phút theo thời gian thật: đo sáng, đổ bộ lọc, ghi hình và tiếng như khi quay thật
+    private static func long() async {
+        for s in Vault.all() { Vault.remove(s.id) }
+        let minutes = UserDefaults.standard.integer(forKey: "minutes") > 0 ? UserDefaults.standard.integer(forKey: "minutes") : 30
+        let shot = Shot(kind: .video, files: ["video.mov"])
+        Vault.write(shot)
+        guard let r = try? Recorder(url: Vault.url(shot, "video.mov"), width: 1920, height: 1080, angle: 90, fps: 30, slow: 1,
+                                    hdr: false, prores: false, sound: true) else { log(false, "Quay dài: không tạo được bộ ghi"); return }
+        var failed = false
+        r.onFailure = { failed = true }
+        let styler = StyleRenderer(), start = Date(), total = minutes * 1800
+        var bias = ExposureGuard(), early = 0, peak = 0, late = 0.0
+        let looks = Style.allCases
+        for i in 0..<total {
+            autoreleasepool {
+                guard let p = PipelineTest.pixels(1920, 1080, hdr: false, level: Int32(60 + i % 120)), let b = PipelineTest.sample(p, index: i, rate: 30) else { return }
+                if i % 4 == 0, let l = PixelAccess.light(p) { _ = bias.step(l, dt: 0.13) }
+                r.appendVideo(styler.apply(b, style: looks[(i / 300) % looks.count], amount: 1))
+                if let a = PipelineTest.tone(index: i) { r.appendAudio(a) }
+            }
+            let ahead = Double(i + 1) / 30 - Date().timeIntervalSince(start)
+            late = max(late, -ahead)
+            if i % 1800 == 1799 {
+                let m = memory()
+                if i / 1800 == 1 { early = m }
+                peak = max(peak, m)
+                NSLog("LONG phút %d, RAM %d MB, file %d MB, trễ %.1f s, lỗi bộ lọc %d", i / 1800 + 1, m, Vault.size(shot) / 1_000_000, max(0, -ahead), styler.failures)
+            }
+            if ahead > 0 { try? await Task.sleep(nanoseconds: UInt64(ahead * 1e9)) }
+        }
+        await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in r.finish { _ in c.resume() } }
+        let info = await Saver.movieInfo(Vault.url(shot, "video.mov"))
+        log(!failed && (info?.seconds ?? 0) > Double(minutes * 60) - 2, "Quay dài \(minutes) phút: file dài \(String(format: "%.1f", (info?.seconds ?? 0) / 60)) phút")
+        log(peak - early < 60, "Quay dài: RAM phút 2 là \(early) MB, cao nhất \(peak) MB")
+        log(styler.failures == 0, "Quay dài: bộ lọc lỗi \(styler.failures) khung")
+        Saver.shared.add(shot.id)
+        await Saver.shared.finishAll()
+        log(Vault.all().isEmpty, "Quay dài: đã lưu vào Ảnh")
     }
 
     private static func recoverVideo() async {

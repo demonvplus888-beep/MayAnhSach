@@ -9,7 +9,7 @@ enum LiveFixer {
     }
 
     /// Quá 12 giây thì bỏ phần Live, để ảnh vẫn được lưu.
-    static func fixInTime(_ url: URL, flaws: Flaws, zoom: Double) async -> URL? {
+    static func fixInTime(_ url: URL, flaws: Flaws, zoom: Double, look: Look = Look()) async -> URL? {
         await withCheckedContinuation { (done: CheckedContinuation<URL?, Never>) in
             let lock = NSLock()
             var open = true
@@ -17,13 +17,13 @@ enum LiveFixer {
                 let first = lock.withLock { () -> Bool in defer { open = false }; return open }
                 if first { done.resume(returning: u) }
             }
-            Task { finish(await fix(url, flaws: flaws, zoom: zoom)) }
+            Task { finish(await fix(url, flaws: flaws, zoom: zoom, look: look)) }
             DispatchQueue.global().asyncAfter(deadline: .now() + 12) { finish(nil) }
         }
     }
 
-    static func fix(_ url: URL, flaws: Flaws, zoom: Double) async -> URL? {
-        if flaws.isEmpty { return url }
+    static func fix(_ url: URL, flaws: Flaws, zoom: Double, look: Look = Look()) async -> URL? {
+        if flaws.isEmpty, look.filter == .none { return url }
         let asset = AVURLAsset(url: url)
         let out = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mov")
         do {
@@ -63,13 +63,13 @@ enum LiveFixer {
 
             await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
                 let group = DispatchGroup()
-                let memory = HealMemory()
+                let memory = HealMemory(), styler = StyleRenderer()
                 for (i, pipe) in pipes.enumerated() {
                     group.enter()
                     var finished = false
                     pipe.input.requestMediaDataWhenReady(on: DispatchQueue(label: "live.\(i)")) {
                         while !finished, pipe.input.isReadyForMoreMediaData {
-                            guard let buffer = pipe.output.copyNextSampleBuffer() else {
+                            guard var buffer = pipe.output.copyNextSampleBuffer() else {
                                 finished = true
                                 pipe.input.markAsFinished()
                                 group.leave()
@@ -77,6 +77,7 @@ enum LiveFixer {
                             }
                             if pipe.heals, let pixels = CMSampleBufferGetImageBuffer(buffer) {
                                 PixelAccess.heal(pixels, flaws: flaws, zoom: zoom, memory: memory)
+                                buffer = styler.apply(buffer, style: look.filter, amount: look.amount ?? 1)
                             }
                             if !pipe.input.append(buffer) {
                                 finished = true

@@ -17,6 +17,7 @@ struct ContentView: View {
                     Finder()
                         .frame(width: geo.size.width, height: finderHeight(geo.size))
                         .offset(y: finderTop(geo.size))
+                        .animation(.easeInOut(duration: 0.25), value: cam.mode.isVideo)
                     controls(geo.size)
                 }
             }
@@ -66,7 +67,8 @@ struct ContentView: View {
                 .padding(.horizontal, 28)
                 .padding(.bottom, 6)
             }
-            if cam.editing { SpotTools() } else { ZoomBar() }
+            if cam.picking, cam.mode != .slow, !cam.editing { StyleBar().padding(.bottom, 10).transition(.opacity) }
+            if cam.editing { SpotTools() } else { ZoomBar(dial: cam.dial) }
             ShutterButton().padding(.top, 18)
             BottomBar().padding(.top, 14)
         }
@@ -164,6 +166,11 @@ struct TopBar: View {
                     cam.showOriginal = false
                 }
             }
+            if cam.mode != .slow, !cam.editing {
+                IconButton(icon: "camera.filters", label: "Bộ lọc màu", on: cam.style != .none) {
+                    withAnimation(.easeOut(duration: 0.2)) { cam.picking.toggle() }
+                }
+            }
             if !cam.isRecording {
                 IconButton(icon: "gearshape", label: "Cài đặt", on: cam.pending > 0) { settings = true }
             }
@@ -220,6 +227,11 @@ struct Finder: View {
         GeometryReader { geo in
             ZStack {
                 PreviewView(layer: cam.display, mirrored: cam.isFront, onButton: { cam.shutter() })
+                // Che lúc camera đổi định dạng, để mắt không thấy hình đứng hay nhảy cỡ
+                Rectangle().fill(.regularMaterial)
+                    .opacity(cam.switching ? 1 : 0)
+                    .animation(.easeInOut(duration: cam.switching ? 0.12 : 0.28), value: cam.switching)
+                    .allowsHitTesting(false)
                 if cam.grid { GridLines().stroke(Color.white.opacity(0.35), lineWidth: 0.7) }
                 if cam.grid, !cam.editing { LevelView() }
                 if cam.editing { marks(geo.size) }
@@ -287,9 +299,20 @@ struct Finder: View {
             .onEnded { g in
                 let held = Date().timeIntervalSince(touched ?? Date())
                 touched = nil
+                let dx = g.translation.width, dy = g.translation.height
+                if pinchStart == nil, !cam.editing, !cam.isRecording, abs(dx) > 70, abs(dx) > abs(dy) * 2 {
+                    step(dx < 0 ? 1 : -1)   // vuốt ngang để đổi chế độ
+                    return
+                }
                 guard pinchStart == nil, hypot(g.translation.width, g.translation.height) < 10 else { return }
                 tap(g.location, size, hold: held > 0.5)
             }
+    }
+
+    private func step(_ by: Int) {
+        let all = Mode.allCases
+        guard let i = all.firstIndex(of: cam.mode), all.indices.contains(i + by) else { return }
+        cam.setMode(all[i + by])
     }
 
     private func tap(_ p: CGPoint, _ size: CGSize, hold: Bool) {
@@ -340,6 +363,7 @@ struct GridLines: Shape {
 
 struct ZoomBar: View {
     @EnvironmentObject var cam: CameraModel
+    @ObservedObject var dial: Dial
 
     private func text(_ v: Double) -> String {
         let s = v == v.rounded() ? String(Int(v)) : String(format: "%.1f", v)
@@ -348,12 +372,12 @@ struct ZoomBar: View {
 
     var body: some View {
         let list = cam.isFront ? [1.0] : cam.stops
-        let active = list.last { $0 <= cam.zoom + 0.001 }
+        let active = list.last { $0 <= dial.value + 0.001 }
         HStack(spacing: 8) {
             ForEach(list, id: \.self) { s in
                 let on = s == active
-                Button { cam.setZoom(s) } label: {
-                    Text(on ? text((cam.zoom * 10).rounded() / 10) + "×" : text(s))
+                Button { cam.setZoom(s, smooth: true) } label: {
+                    Text(on ? text((dial.value * 10).rounded() / 10) + "×" : text(s))
                         .font(.system(size: on ? 14 : 13, weight: .semibold))
                         .foregroundStyle(on ? Color.yellow : Color.white)
                         .frame(width: 44, height: 44)
@@ -361,7 +385,7 @@ struct ZoomBar: View {
                 }
                 .accessibilityLabel("Zoom " + text(s))
             }
-            if cam.mode == .photo, !cam.isFront, cam.zoom >= 1, cam.zoom < (cam.stops.last ?? 3) {
+            if cam.mode == .photo, !cam.isFront, dial.value >= 1, dial.value < (cam.stops.last ?? 3) {
                 Button { cam.full48.toggle(); cam.reload() } label: {
                     Text("48MP")
                         .font(.system(size: 13, weight: .semibold))
@@ -371,6 +395,41 @@ struct ZoomBar: View {
                 }
                 .accessibilityLabel("Ảnh 48 megapixel")
             }
+        }
+    }
+}
+
+/// Dải bộ lọc màu, xem trước ngay trên khung ngắm
+struct StyleBar: View {
+    @EnvironmentObject var cam: CameraModel
+
+    var body: some View {
+        VStack(spacing: 8) {
+            if cam.style != .none {
+                HStack {
+                    Text("Đậm nhạt").font(.footnote)
+                    Slider(value: $cam.styleAmount, in: 0.1...1).accessibilityLabel("Độ đậm bộ lọc")
+                }
+                .padding(.horizontal, 28)
+            }
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    ForEach(Style.allCases, id: \.self) { item($0) }
+                }
+                .padding(.horizontal, 16)
+            }
+        }
+    }
+
+    private func item(_ s: Style) -> some View {
+        Button { cam.style = s } label: {
+            Text(s.title)
+                .font(.system(size: 13, weight: .semibold))
+                .fixedSize()
+                .foregroundStyle(cam.style == s ? Color.black : Color.white)
+                .padding(.horizontal, 14)
+                .frame(minHeight: 40)
+                .background(cam.style == s ? Color.yellow : Color.black.opacity(0.45), in: Capsule())
         }
     }
 }
@@ -411,6 +470,8 @@ struct ModeBar: View {
         .padding(3)
         .background(Color.black.opacity(0.35), in: Capsule())
         .opacity(cam.isRecording ? 0 : 1)
+        .animation(.easeOut(duration: 0.18), value: cam.mode)
+        .sensoryFeedback(.selection, trigger: cam.mode)
     }
 
     private func item(_ m: Mode) -> some View {

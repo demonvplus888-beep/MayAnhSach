@@ -27,15 +27,16 @@ final class LevelModel: ObservableObject {
 
     func start() {
         guard motion.isDeviceMotionAvailable else { return }
-        motion.deviceMotionUpdateInterval = 1 / 15
+        motion.deviceMotionUpdateInterval = 1 / 30
         motion.startDeviceMotionUpdates(to: .main) { [weak self] data, _ in
             guard let self, let g = data?.gravity else { return }
             let flat = hypot(g.x, g.y) < 0.5
             let angle = atan2(g.x, -g.y) * 180 / .pi
             let near = (angle / 90).rounded() * 90
             let off = angle - near
-            self.base = -near
-            self.tilt = flat || abs(off) > 10 ? nil : off
+            let next: Double? = flat || abs(off) > 10 ? nil : (off * 5).rounded() / 5
+            if self.base != -near { self.base = -near }
+            if self.tilt != next { self.tilt = next }   // chỉ vẽ lại khi góc thật sự đổi
         }
     }
 

@@ -32,10 +32,23 @@ check() {
   echo "SELFTEST $r $1: thư viện nhận thêm $p ảnh, $v video (cần $2 ảnh, $4 video)" >> run.log
 }
 
+finish_all() {
+  grep -oE 'SELFTEST (OK|FAIL).*|KEPT.*|FILMED.*|LONG.*' run.log
+  # Máy giả lập không có ống kính và chạy chậm hơn máy thật, nên bỏ qua các dòng đó
+  BAD=$(grep -oE "SELFTEST FAIL.*" run.log | grep -vE "ống kính|[0-9] ms")
+  OK=$(grep -c "SELFTEST OK" run.log)
+  echo "Đạt $OK mục"
+  [ -z "$BAD" ] && [ "$OK" -ge $1 ] || { echo "HỎNG:"; echo "$BAD"; exit 1; }
+}
+
+if [ "$1" = long ]; then
+  mark; start --t-long; finish 3000; check "Quay dài" 0 0 1; finish_all 4; exit 0
+fi
+
 start --self-test; finish 300
 mark; start --t-stress; finish 1200; check "Dồn liên tục" 100 100 20
 
-mark; start --t-kill-video; waitfor "FILMED 8" 120; crash; grep -a FILMED part.log >> run.log
+mark; start --t-kill-video; waitfor "FILMED 8" 120; crash; cp "$(find "$HOME/Library/Developer/CoreSimulator/Devices/$ID/data/Containers/Data/Application" -name video.mov | head -1)" killed.mov; grep -a FILMED part.log >> run.log
 start --t-recover-video; finish 120; check "Tắt khi đang quay" 0 0 1
 
 mark; start --t-kill-photo; waitfor "ONE SAVED" 180; crash
@@ -47,15 +60,10 @@ start --t-denied; finish 120
 xcrun simctl terminate "$ID" $APP; allow
 mark; start --t-allowed; finish 120; check "Cho quyền lại" 3 3 0
 
-for m in photo video settings; do
+for m in photo video settings styles; do
   xcrun simctl terminate "$ID" $APP
   xcrun simctl launch "$ID" $APP --demo-$m; sleep 6
   xcrun simctl io "$ID" screenshot screen-$m.png
 done
 
-grep -oE 'SELFTEST (OK|FAIL).*|KEPT.*|FILMED.*' run.log
-# Máy giả lập không có ống kính và chạy chậm hơn máy thật, nên bỏ qua các dòng đó
-BAD=$(grep -oE "SELFTEST FAIL.*" run.log | grep -vE "ống kính|[0-9] ms")
-OK=$(grep -c "SELFTEST OK" run.log)
-echo "Đạt $OK mục"
-[ -z "$BAD" ] && [ "$OK" -ge 20 ] || { echo "HỎNG:"; echo "$BAD"; exit 1; }
+finish_all 26

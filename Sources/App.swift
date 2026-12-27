@@ -26,6 +26,7 @@ struct MayAnhSachApp: App {
                     if ProcessInfo.processInfo.arguments.contains("--demo-settings") { return }
                     if ProcessInfo.processInfo.arguments.contains("--demo-photo") { camera.demo(.photo); return }
                     if ProcessInfo.processInfo.arguments.contains("--demo-video") { camera.demo(.video); return }
+                    if ProcessInfo.processInfo.arguments.contains("--demo-styles") { camera.demo(.photo, style: .vividWarm); return }
                     await camera.boot()
                 }
         }

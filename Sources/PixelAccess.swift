@@ -6,26 +6,27 @@ enum PixelAccess {
     static func size(_ p: CVPixelBuffer) -> (w: Int, h: Int) { (CVPixelBufferGetWidth(p), CVPixelBufferGetHeight(p)) }
 
     /// Phần hình cháy trắng, phần sắp cháy và độ sáng trung vị
-    static func light(_ p: CVPixelBuffer) -> (clipped: Float, near: Float, middle: Float)? {
+    static func light(_ p: CVPixelBuffer) -> Light? {
         CVPixelBufferLockBaseAddress(p, .readOnly)
         defer { CVPixelBufferUnlockBaseAddress(p, .readOnly) }
         let format = CVPixelBufferGetPixelFormatType(p)
         let full = format == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
-        func scan<T>(_ l: [Layer<T>]?) -> (clipped: Float, near: Float, middle: Float)? {
+        let hdr = isTenBit(p)
+        func scan<T>(_ l: [Layer<T>]?) -> Light? {
             guard let m = l?.first?.map else { return nil }
             let top = Float(T.max) + 1, black: Float = full ? 0 : 0.0625, white: Float = full ? 1 : 0.918
             var bins = [Int](repeating: 0, count: 256)
-            for j in 0..<54 { for i in 0..<96 {
-                let v = (m.at((i * 2 + 1) * m.width / 192, (j * 2 + 1) * m.height / 108, 0) / top - black) / (white - black)
+            for j in 0..<72 { for i in 0..<128 {
+                let v = (m.at((i * 2 + 1) * m.width / 256, (j * 2 + 1) * m.height / 144, 0) / top - black) / (white - black)
                 bins[min(255, max(0, Int(v * 255.99)))] += 1
             } }
-            let all = Float(96 * 54)
+            let all = Float(128 * 72)
             func above(_ v: Float) -> Float { Float(bins[Int(v * 255)...].reduce(0, +)) / all }
             var sum = 0, mid = 0
             while mid < 255 { sum += bins[mid]; if Float(sum) >= all / 2 { break }; mid += 1 }
-            return (above(Clip.full), above(Clip.near), Float(mid) / 255)
+            return Light(clipped: above(hdr ? Clip.hdrFull : Clip.full), near: above(hdr ? Clip.hdrNear : Clip.near), middle: Float(mid) / 255, hdr: hdr)
         }
-        return isTenBit(p) ? scan(layers(p, UInt16.self, step: 64)) : scan(layers(p, UInt8.self, step: 1))
+        return hdr ? scan(layers(p, UInt16.self, step: 64)) : scan(layers(p, UInt8.self, step: 1))
     }
 
     static func isTenBit(_ p: CVPixelBuffer) -> Bool {
