@@ -171,5 +171,69 @@ haloTest(UInt8.self, "Tường trơn 1080p", 1920, 1080, edge: false, texture: 0
 haloTest(UInt8.self, "Tường có cạnh gạch 1080p", 1920, 1080, edge: true, texture: 0)
 haloTest(UInt8.self, "Cảnh nhiều vân 1080p", 1920, 1080, edge: false, texture: 30)
 haloTest(UInt16.self, "Tường trơn 4K HDR", 3840, 2160, edge: false, texture: 0)
+// Chống cháy đèn: máy ảnh giả có độ trễ 0,25 giây
+do {
+    /// (phần diện tích, độ sáng thật; 1 là vừa chạm cháy trắng)
+    func run(_ scene: @escaping (Double) -> [(Float, Float)], seconds: Double) -> (log: [Float], clip: Float) {
+        var g = ExposureGuard(), real: Float = 0, log: [Float] = [], clip: Float = 0
+        let dt = 4.0 / 30
+        for i in 0..<Int(seconds / dt) {
+            let parts = scene(Double(i) * dt)
+            let v = parts.map { ($0.0, min(1, powf($0.1 * powf(2, real), 1 / 2.2))) }
+            clip = v.filter { $0.1 >= Clip.full }.reduce(0) { $0 + $1.0 }
+            let near = v.filter { $0.1 >= Clip.near }.reduce(0) { $0 + $1.0 }
+            let mid = v.max { $0.0 < $1.0 }!.1
+            let want = g.step(clipped: clip, near: near, middle: mid, dt: Float(dt))
+            real += (want - real) * Float(1 - exp(-dt / 0.25))
+            log.append(want)
+        }
+        return (log, clip)
+    }
+    let day = run({ _ in [(0.9, 0.25), (0.1, 0.6)] }, seconds: 10)
+    check(day.log.allSatisfy { $0 == 0 }, "Chống cháy: cảnh bình thường không bị làm tối")
+    let window = run({ _ in [(0.88, 0.2), (0.12, 1.9)] }, seconds: 12)
+    check(window.clip < 0.012 && window.log.last! > -1.6, "Chống cháy: cửa sổ sáng hết cháy, hạ \(String(format: "%.1f", -window.log.last!)) EV")
+    let tail = window.log.suffix(20)
+    check(tail.max()! - tail.min()! < 0.1, "Chống cháy: ánh sáng đứng yên, không chập chờn")
+    check(zip(window.log, window.log.dropFirst()).allSatisfy { abs($0 - $1) < 0.21 }, "Chống cháy: chuyển sáng từ từ, không giật")
+    let lamp = run({ _ in [(0.98, 0.05), (0.02, 60)] }, seconds: 12)
+    check(lamp.log.last! >= -0.85 && lamp.log.last! < -0.5, "Chống cháy: bóng đèn chói chỉ hạ \(String(format: "%.1f", -lamp.log.last!)) EV, không làm tối cả hình")
+    let leave = run({ $0 < 6 ? [(0.88, 0.2), (0.12, 1.9)] : [(0.9, 0.2), (0.1, 0.4)] }, seconds: 14)
+    check(leave.log.last! == 0, "Chống cháy: hết đèn thì trả lại độ sáng")
+}
+// Bản cũ học từ tường rồi áp sang màn hình có chữ, tạo đốm trắng. Bản mới không nhớ gì giữa các cảnh.
+do {
+    let w = 1920, h = 1080, halo = Halo(x: -0.0763, y: -0.2023)
+    let cx = Double(w) / 2 + halo.x * Double(w), cy = Double(h) / 2 + halo.y * Double(w), s = halo.span * Double(w)
+    let f = Fake<UInt8>(w, h, noise: 0)
+    var clean = [Double](repeating: 0, count: w * h)
+    for j in 0..<h { for i in 0..<w {
+        clean[j * w + i] = (j / 9) % 2 == 0 && (i * 7 + j * 3) % 11 < 5 ? 120 : 205
+        let d = Double(HaloFixer.dark(Float(hypot(Double(i) - cx, Double(j) - cy) / s)))
+        f.put(&f.y[j * (w + 32) + i], clean[j * w + i] * (1 - d))
+    } }
+    HaloFixer.fix(YUVRegion(f.layers, black: 0)!, halo: halo, zoom: 1, track: false)
+    var worst = 0.0
+    for b in Swift.stride(from: Int(cy - s), to: Int(cy + s), by: 18) { for a in Swift.stride(from: Int(cx - s), to: Int(cx + s), by: 18) {
+        var e = 0.0
+        for j in b..<b + 18 { for i in a..<a + 18 { e += Double(f.y[j * (w + 32) + i]) - clean[j * w + i] } }
+        worst = max(worst, abs(e / 324))
+    } }
+    check(worst < 4, "Màn hình có chữ: không còn đốm trắng, lệch lớn nhất \(String(format: "%.1f", worst))/255")
+}
+check(Space.canStart(video: true, prores: false, freeMB: 5000) && !Space.canStart(video: true, prores: false, freeMB: 900)
+      && !Space.canStart(video: true, prores: true, freeMB: 5000) && Space.mustStop(prores: false, freeMB: 500) && !Space.mustStop(prores: false, freeMB: 900),
+      "Dung lượng: chặn quay khi sắp đầy, tự dừng trước khi hết")
+// Kho lưu: ghi, đọc lại, cứu file khi mất thông tin
+do {
+    for s in Vault.all() { Vault.remove(s.id) }
+    let shot = Vault.append(Data([1, 2, 3]), to: Shot(kind: .night, zoom: 3))!
+    let two = Vault.append(Data([4]), to: shot)!
+    check(Vault.load(two.id)?.files.count == 2 && Vault.load(two.id)?.zoom == 3, "Kho lưu: ghi và đọc lại đủ file")
+    try? FileManager.default.removeItem(at: Vault.url(two, "info.json"))
+    check(Vault.all().first?.files == ["goc-0.heic"], "Kho lưu: mất file thông tin vẫn cứu được ảnh")
+    Vault.remove(two.id)
+    check(Vault.all().isEmpty, "Kho lưu: xoá sạch sau khi lưu xong")
+}
 print(failed == 0 ? "TẤT CẢ ĐẠT" : "\(failed) MỤC HỎNG")
 exit(failed == 0 ? 0 : 1)

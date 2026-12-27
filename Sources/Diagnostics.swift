@@ -37,9 +37,9 @@ enum Diagnostics {
             CVPixelBufferCreate(kCFAllocatorDefault, w, h, type, nil, &p)
             guard let p else { add(false, "\(name): không tạo được khung hình thử"); continue }
             let test = Flaws(spots: [Spot(x: -0.073, y: -0.219, r: 0.0075)], halo: Halo(x: -0.079, y: -0.2115))
-            let memory = HealMemory(), haloMemory = HaloMemory()
+            let memory = HealMemory()
             let start = Date()
-            for _ in 0..<20 { PixelAccess.heal(p, flaws: test, zoom: 1, memory: memory, haloMemory: haloMemory) }
+            for _ in 0..<20 { PixelAccess.heal(p, flaws: test, zoom: 1, memory: memory) }
             let ms = Date().timeIntervalSince(start) * 50
             add(ms < (w > 2000 ? 12 : 3.5), "Vá \(name): " + String(format: "%.1f ms mỗi khung", ms))
         }
@@ -55,19 +55,17 @@ struct DiagnosticsView: View {
     @State private var running = true
 
     var body: some View {
-        NavigationStack {
-            List {
-                if running { ProgressView("Đang kiểm tra…") }
-                ForEach(lines) { line in
-                    Label(line.text, systemImage: line.ok ? "checkmark.circle.fill" : "xmark.circle.fill")
-                        .foregroundStyle(line.ok ? Color.green : Color.red)
-                }
-                if !running {
-                    Text("Chụp màn hình trang này gửi lại nếu có mục màu đỏ.").font(.footnote)
-                }
+        List {
+            if running { ProgressView("Đang kiểm tra…") }
+            ForEach(lines) { line in
+                Label(line.text, systemImage: line.ok ? "checkmark.circle.fill" : "xmark.circle.fill")
+                    .foregroundStyle(line.ok ? Color.green : Color.red)
             }
-            .navigationTitle("Kiểm tra máy")
+            if !running {
+                Text("Chụp màn hình trang này gửi lại nếu có mục màu đỏ.").font(.footnote)
+            }
         }
+        .navigationTitle("Kiểm tra máy")
         .task {
             let found = await Task.detached { Diagnostics.run() }.value
             lines = found + (await PipelineTest.run())

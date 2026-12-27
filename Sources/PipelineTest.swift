@@ -5,7 +5,7 @@ import UIKit
 /// Chạy thử trọn đường xử lý ảnh và video bằng dữ liệu giả có chấm tím.
 enum PipelineTest {
     private static let spot = Spot(x: -0.073, y: -0.219)
-    private static let flaws = Flaws(spots: [spot], halo: Halo(x: -0.079, y: -0.2115))
+    static let flaws = Flaws(spots: [spot], halo: Halo(x: -0.079, y: -0.2115))
     private static let w = 2016, h = 1512
 
     static func run() async -> [CheckLine] {
@@ -49,7 +49,7 @@ enum PipelineTest {
         await withCheckedContinuation { c in f { c.resume(returning: $0) } }
     }
 
-    private static func photo(shift: Int) -> Data? {
+    static func photo(shift: Int) -> Data? {
         guard let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,
                                   space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue),
               let raw = ctx.data?.assumingMemoryBound(to: UInt8.self) else { return nil }
@@ -107,38 +107,49 @@ enum PipelineTest {
         return buffer
     }
 
-    private static func movie(hdr: Bool, slow: Int) async -> URL? {
-        let width = 1920, height = 1080
-        guard let recorder = try? Recorder(width: width, height: height, angle: 90, fps: 30 * slow, slow: slow, hdr: hdr, prores: false) else { return nil }
-        let type = hdr ? kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange : kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
-        let memory = HealMemory()
-        for i in 0..<20 {
-            var made: CVPixelBuffer?
-            CVPixelBufferCreate(kCFAllocatorDefault, width, height, type,
-                                [kCVPixelBufferIOSurfacePropertiesKey as String: [String: Any]()] as CFDictionary, &made)
-            guard let pixels = made else { return nil }
-            CVPixelBufferLockBaseAddress(pixels, [])
-            for plane in 0..<2 {
-                if let p = CVPixelBufferGetBaseAddressOfPlane(pixels, plane) {
-                    memset(p, 120, CVPixelBufferGetBytesPerRowOfPlane(pixels, plane) * CVPixelBufferGetHeightOfPlane(pixels, plane))
-                }
+    static func pixels(_ width: Int, _ height: Int, hdr: Bool, level: Int32) -> CVPixelBuffer? {
+        var made: CVPixelBuffer?
+        CVPixelBufferCreate(kCFAllocatorDefault, width, height,
+                            hdr ? kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange : kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+                            [kCVPixelBufferIOSurfacePropertiesKey as String: [String: Any]()] as CFDictionary, &made)
+        guard let p = made else { return nil }
+        CVPixelBufferLockBaseAddress(p, [])
+        for plane in 0..<2 {
+            if let b = CVPixelBufferGetBaseAddressOfPlane(p, plane) {
+                memset(b, level, CVPixelBufferGetBytesPerRowOfPlane(p, plane) * CVPixelBufferGetHeightOfPlane(p, plane))
             }
-            CVPixelBufferUnlockBaseAddress(pixels, [])
-            PixelAccess.heal(pixels, flaws: flaws, zoom: 1, memory: memory)
-            var format: CMVideoFormatDescription?
-            CMVideoFormatDescriptionCreateForImageBuffer(allocator: kCFAllocatorDefault, imageBuffer: pixels, formatDescriptionOut: &format)
-            guard let format else { return nil }
-            var timing = CMSampleTimingInfo(duration: CMTime(value: 1, timescale: CMTimeScale(30 * slow)),
-                                            presentationTimeStamp: CMTime(value: Int64(i), timescale: CMTimeScale(30 * slow)),
-                                            decodeTimeStamp: .invalid)
-            var buffer: CMSampleBuffer?
-            CMSampleBufferCreateReadyWithImageBuffer(allocator: kCFAllocatorDefault, imageBuffer: pixels, formatDescription: format,
-                                                     sampleTiming: &timing, sampleBufferOut: &buffer)
-            if let buffer { recorder.appendVideo(buffer) }
+        }
+        CVPixelBufferUnlockBaseAddress(p, [])
+        return p
+    }
+
+    static func sample(_ pixels: CVPixelBuffer, index: Int, rate: Int) -> CMSampleBuffer? {
+        var format: CMVideoFormatDescription?
+        CMVideoFormatDescriptionCreateForImageBuffer(allocator: kCFAllocatorDefault, imageBuffer: pixels, formatDescriptionOut: &format)
+        guard let format else { return nil }
+        var timing = CMSampleTimingInfo(duration: CMTime(value: 1, timescale: CMTimeScale(rate)),
+                                        presentationTimeStamp: CMTime(value: Int64(index), timescale: CMTimeScale(rate)),
+                                        decodeTimeStamp: .invalid)
+        var buffer: CMSampleBuffer?
+        CMSampleBufferCreateReadyWithImageBuffer(allocator: kCFAllocatorDefault, imageBuffer: pixels, formatDescription: format,
+                                                 sampleTiming: &timing, sampleBufferOut: &buffer)
+        return buffer
+    }
+
+    static func movie(hdr: Bool, slow: Int, to url: URL? = nil, frames: Int = 20) async -> URL? {
+        let width = 1920, height = 1080
+        let to = url ?? FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mov")
+        guard let recorder = try? Recorder(url: to, width: width, height: height, angle: 90, fps: 30 * slow, slow: slow,
+                                           hdr: hdr, prores: false, sound: false) else { return nil }
+        let memory = HealMemory()
+        for i in 0..<frames {
+            guard let p = pixels(width, height, hdr: hdr, level: 120) else { return nil }
+            PixelAccess.heal(p, flaws: flaws, zoom: 1, memory: memory)
+            if let b = sample(p, index: i, rate: 30 * slow) { recorder.appendVideo(b) }
             try? await Task.sleep(nanoseconds: 40_000_000)
         }
         let ok = await withCheckedContinuation { (c: CheckedContinuation<Bool, Never>) in recorder.finish { c.resume(returning: $0) } }
-        guard ok, let tracks = try? await AVURLAsset(url: recorder.url).load(.tracks), !tracks.isEmpty else { return nil }
-        return recorder.url
+        guard ok, let tracks = try? await AVURLAsset(url: to).load(.tracks), !tracks.isEmpty else { return nil }
+        return to
     }
 }

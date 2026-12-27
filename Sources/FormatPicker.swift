@@ -16,6 +16,8 @@ enum FormatPicker {
             }
             return f.videoSupportedFrameRateRanges.contains { $0.maxFrameRate >= Double(fps) && $0.minFrameRate <= Double(fps) }
         }
-        return match.max { $0.videoFieldOfView < $1.videoFieldOfView }
+        // Cùng góc nhìn thì chọn loại lấy được đủ điểm ảnh của cảm biến khi zoom, để 3× nét hơn
+        func rank(_ f: AVCaptureDevice.Format) -> (Float, Int) { (f.videoFieldOfView, f.secondaryNativeResolutionZoomFactors.count) }
+        return match.max { rank($0) < rank($1) }
     }
 }

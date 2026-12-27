@@ -18,6 +18,7 @@ struct MayAnhSachApp: App {
                         for l in lines { NSLog("SELFTEST %@ %@", l.ok ? "OK" : "FAIL", l.text) }
                         NSLog("SELFTEST DONE")
                     }
+                    if await SelfTest.runIfAsked() { return }
                     if ProcessInfo.processInfo.arguments.contains("--demo-photo") { camera.demo(.photo); return }
                     if ProcessInfo.processInfo.arguments.contains("--demo-video") { camera.demo(.video); return }
                     await camera.boot()

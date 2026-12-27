@@ -17,7 +17,13 @@ enum Library {
     }
 
     static func save(video: URL, done: @escaping (Problem?) -> Void) {
-        perform({ PHAssetCreationRequest.forAsset().addResource(with: .video, fileURL: video, options: nil) }, done)
+        perform({
+            let options = PHAssetResourceCreationOptions()
+            // Gần đầy bộ nhớ thì chuyển hẳn file sang Ảnh thay vì chép thêm một bản
+            let size = ((try? video.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0) / 1_000_000
+            options.shouldMoveFile = Vault.freeMB() < size + 500
+            PHAssetCreationRequest.forAsset().addResource(with: .video, fileURL: video, options: options)
+        }, done)
     }
 
     private static func perform(_ change: @escaping () -> Void, _ done: @escaping (Problem?) -> Void) {
@@ -33,13 +39,4 @@ enum Library {
             }
         }
     }
-
-    private static func target(_ ext: String) -> URL {
-        let f = DateFormatter()
-        f.dateFormat = "yyyyMMdd-HHmmss"
-        return FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent(f.string(from: Date()) + "." + ext)
-    }
-
-    static func backup(_ data: Data, name ext: String) -> Bool { (try? data.write(to: target(ext))) != nil }
-    static func backup(_ url: URL) -> Bool { (try? FileManager.default.copyItem(at: url, to: target("mov"))) != nil }
 }

@@ -17,7 +17,7 @@ final class HaloMemory {
 }
 
 /// Các vết cố định của một ống kính
-struct Flaws {
+struct Flaws: Codable {
     var spots: [Spot] = []
     var halo: Halo?
     var isEmpty: Bool { spots.isEmpty && halo == nil }

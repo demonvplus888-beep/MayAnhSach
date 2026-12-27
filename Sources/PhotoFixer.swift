@@ -17,11 +17,11 @@ enum PhotoFixer {
     }
 
     /// Mở ảnh và xoá chấm trên điểm ảnh gốc của cảm biến.
-    static func open(_ data: Data, flaws: Flaws, zoom: Double, ai: Bool = true) -> Opened? {
+    static func open(_ data: Data, flaws: Flaws, zoom: Double, ai: Bool = true, look: Look = Look()) -> Opened? {
         guard let source = CGImageSourceCreateWithData(data as CFData, nil),
               let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else { return nil }
         let props = (CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any]) ?? [:]
-        if flaws.isEmpty { return Opened(source: source, image: image, props: props) }
+        if flaws.isEmpty { return Opened(source: source, image: tune(image, look), props: props) }
         let w = image.width, h = image.height
         var space = image.colorSpace ?? CGColorSpaceCreateDeviceRGB()
         if space.model != .rgb || !space.supportsOutput { space = CGColorSpaceCreateDeviceRGB() }
@@ -38,13 +38,36 @@ enum PhotoFixer {
             Healer.healAll(flaws.spots, in: [Layer(map: map, scale: 1)], zoom: zoom)
         }
         guard let result = ctx.makeImage() else { return nil }
-        return Opened(source: source, image: result, props: props)
+        return Opened(source: source, image: tune(result, look), props: props)
+    }
+
+    /// Nâng vùng tối và tăng nét nhẹ
+    private static func tune(_ image: CGImage, _ look: Look) -> CGImage {
+        if look.isEmpty { return image }
+        var out = CIImage(cgImage: image)
+        let area = out.extent
+        if look.lift >= 0.02 {
+            let f = CIFilter.highlightShadowAdjust()
+            f.inputImage = out.clampedToExtent()
+            f.radius = Float(area.width / 120)
+            f.shadowAmount = Float(look.lift)
+            f.highlightAmount = 1
+            out = f.outputImage?.cropped(to: area) ?? out
+        }
+        if look.sharpen >= 0.02 {
+            let f = CIFilter.unsharpMask()
+            f.inputImage = out.clampedToExtent()
+            f.radius = 1
+            f.intensity = Float(look.sharpen)
+            out = f.outputImage?.cropped(to: area) ?? out
+        }
+        return context.createCGImage(out, from: area, format: .RGBA8, colorSpace: image.colorSpace ?? CGColorSpaceCreateDeviceRGB()) ?? image
     }
 
     /// Ảnh thường: giữ EXIF, mã ghép Live Photo và bản đồ sáng HDR.
-    static func fix(_ data: Data, flaws: Flaws, zoom: Double) -> Data? {
-        if flaws.isEmpty { return data }
-        guard let o = open(data, flaws: flaws, zoom: zoom) else { return nil }
+    static func fix(_ data: Data, flaws: Flaws, zoom: Double, look: Look = Look()) -> Data? {
+        if flaws.isEmpty, look.isEmpty { return data }
+        guard let o = open(data, flaws: flaws, zoom: zoom, look: look) else { return nil }
         return encode(o.image, props: o.props) { dest in
             var kinds: [CFString] = [kCGImageAuxiliaryDataTypeHDRGainMap]
             if #available(iOS 18.0, *) { kinds.append(kCGImageAuxiliaryDataTypeISOGainMap) }
@@ -105,8 +128,8 @@ enum PhotoFixer {
     // MARK: Chân dung
 
     /// Tách chủ thể rồi làm mờ nền. Trả về nil khi không tìm thấy chủ thể.
-    static func portrait(_ data: Data, flaws: Flaws, zoom: Double, strength: Double) -> Data? {
-        guard let o = open(data, flaws: flaws, zoom: zoom) else { return nil }
+    static func portrait(_ data: Data, flaws: Flaws, zoom: Double, strength: Double, look: Look = Look()) -> Data? {
+        guard let o = open(data, flaws: flaws, zoom: zoom, look: look) else { return nil }
         let number = (o.props[kCGImagePropertyOrientation] as? NSNumber)?.uint32Value ?? 1
         let orientation = CGImagePropertyOrientation(rawValue: number) ?? .up
         let turned = CIImage(cgImage: o.image).oriented(orientation)

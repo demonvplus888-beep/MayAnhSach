@@ -108,6 +108,7 @@ struct IconButton: View {
 
 struct TopBar: View {
     @EnvironmentObject var cam: CameraModel
+    @State private var settings = false
 
     private var flashIcon: String {
         switch cam.flash {
@@ -157,15 +158,18 @@ struct TopBar: View {
                 }
                 .accessibilityLabel("Hẹn giờ")
             }
-            IconButton(icon: "grid", label: "Lưới", on: cam.grid) { cam.grid.toggle() }
-            if !cam.isFront {
+            if cam.isTele {
                 IconButton(icon: "bandage", label: "Chỉnh chấm", on: cam.editing) {
                     cam.editing.toggle()
                     cam.showOriginal = false
                 }
             }
+            if !cam.isRecording {
+                IconButton(icon: "gearshape", label: "Cài đặt", on: cam.pending > 0) { settings = true }
+            }
         }
         .padding(.horizontal, 16)
+        .sheet(isPresented: $settings) { SettingsView().environmentObject(cam) }
     }
 }
 
@@ -210,6 +214,7 @@ struct Finder: View {
     @State private var focusPoint: CGPoint?
     @State private var bias: Float = 0
     @State private var hideFocus: Task<Void, Never>?
+    @State private var touched: Date?
 
     var body: some View {
         GeometryReader { geo in
@@ -221,6 +226,15 @@ struct Finder: View {
                 if let p = focusPoint, !cam.editing { focusBox.position(p) }
                 if cam.countdown > 0 {
                     Text("\(cam.countdown)").font(.system(size: 110, weight: .semibold)).shadow(radius: 8)
+                }
+                if cam.locked {
+                    Text("ĐÃ KHOÁ NÉT VÀ SÁNG")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(.black)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 4)
+                        .background(Color.yellow, in: Capsule())
+                        .position(x: geo.size.width / 2, y: 80)
                 }
                 Color.black.opacity(cam.blink ? 1 : 0)
             }
@@ -264,18 +278,21 @@ struct Finder: View {
     private func drag(_ size: CGSize) -> some Gesture {
         DragGesture(minimumDistance: 0)
             .onChanged { g in
+                if touched == nil { touched = Date() }
                 if !cam.editing, focusPoint != nil, abs(g.translation.height) > 12 {
                     bias = Float(max(-3, min(3, -g.translation.height / 60)))
                     cam.setBias(bias)
                 }
             }
             .onEnded { g in
+                let held = Date().timeIntervalSince(touched ?? Date())
+                touched = nil
                 guard pinchStart == nil, hypot(g.translation.width, g.translation.height) < 10 else { return }
-                tap(g.location, size)
+                tap(g.location, size, hold: held > 0.5)
             }
     }
 
-    private func tap(_ p: CGPoint, _ size: CGSize) {
+    private func tap(_ p: CGPoint, _ size: CGSize, hold: Bool) {
         if cam.editing {
             let ux = (p.x - size.width / 2) / size.height
             let uy = (p.y - size.height / 2) / size.height
@@ -285,8 +302,10 @@ struct Finder: View {
         focusPoint = p
         bias = 0
         let across = Double(p.x / size.width)
-        cam.focus(x: Double(p.y / size.height), y: cam.isFront ? across : 1 - across)
+        let x = Double(p.y / size.height), y = cam.isFront ? across : 1 - across
         hideFocus?.cancel()
+        if hold { cam.lockFocus(x: x, y: y); return }
+        cam.focus(x: x, y: y)
         hideFocus = Task { @MainActor in
             try? await Task.sleep(nanoseconds: 4_000_000_000)
             if !Task.isCancelled { focusPoint = nil }
@@ -359,8 +378,6 @@ struct ZoomBar: View {
 struct SpotTools: View {
     @EnvironmentObject var cam: CameraModel
 
-    @State private var checking = false
-
     private var size: Binding<Double> {
         Binding(get: { cam.spots.indices.contains(cam.selected) ? cam.spots[cam.selected].r : 0.011 },
                 set: { cam.resizeSpot($0) })
@@ -371,7 +388,6 @@ struct SpotTools: View {
             HStack {
                 Text("Chạm vào chấm để thêm").font(.footnote).foregroundStyle(.secondary)
                 Spacer()
-                Button("Kiểm tra máy") { checking = true }.font(.footnote)
             }
             HStack(spacing: 12) {
                 Button(cam.showOriginal ? "Xem đã xoá" : "Xem gốc") { cam.showOriginal.toggle() }
@@ -382,7 +398,6 @@ struct SpotTools: View {
             .font(.subheadline.weight(.medium))
         }
         .padding(.horizontal, 16)
-        .sheet(isPresented: $checking) { DiagnosticsView() }
     }
 }
 
@@ -447,6 +462,15 @@ struct BottomBar: View {
                 }
                 .frame(width: 48, height: 48)
                 .clipShape(Circle())
+                .overlay(alignment: .topTrailing) {
+                    if cam.pending > 0 {
+                        Text("\(cam.pending)")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(.black)
+                            .frame(minWidth: 20, minHeight: 20)
+                            .background(Color.yellow, in: Capsule())
+                    }
+                }
             }
             .accessibilityLabel("Mở Ảnh")
             Spacer()

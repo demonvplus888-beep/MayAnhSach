@@ -8,12 +8,18 @@ final class Recorder {
     private var audio: AVAssetWriterInput?
     private var origin: CMTime?
     private let slow: Int32
+    private var broken = false
     let url: URL
+    /// Gọi một lần nếu đang ghi mà gặp lỗi, ví dụ hết dung lượng
+    var onFailure: (() -> Void)?
 
-    init(width: Int, height: Int, angle: CGFloat, fps: Int, slow: Int, hdr: Bool, prores: Bool) throws {
+    init(url: URL, width: Int, height: Int, angle: CGFloat, fps: Int, slow: Int, hdr: Bool, prores: Bool, sound: Bool) throws {
         self.slow = Int32(slow)
-        url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mov")
+        self.url = url
         writer = try AVAssetWriter(outputURL: url, fileType: .mov)
+        // Ghi thành từng đoạn ngắn: app bị tắt đột ngột thì phần đã ghi vẫn mở được
+        writer.movieFragmentInterval = CMTime(value: 1, timescale: 1)
+        writer.initialMovieFragmentInterval = CMTime(value: 1, timescale: 2)
         var settings: [String: Any] = [
             AVVideoCodecKey: prores ? AVVideoCodecType.proRes422 : AVVideoCodecType.hevc,
             AVVideoWidthKey: width,
@@ -40,7 +46,7 @@ final class Recorder {
         video.expectsMediaDataInRealTime = true
         video.transform = CGAffineTransform(rotationAngle: angle * .pi / 180)
         if writer.canAdd(video) { writer.add(video) }
-        if slow == 1 {
+        if slow == 1, sound {
             let a = AVAssetWriterInput(mediaType: .audio, outputSettings: [
                 AVFormatIDKey: kAudioFormatMPEG4AAC,
                 AVSampleRateKey: 48000,
@@ -54,7 +60,10 @@ final class Recorder {
     }
 
     func appendVideo(_ buffer: CMSampleBuffer) {
-        guard writer.status == .writing else { return }
+        guard writer.status == .writing else {
+            if !broken { broken = true; onFailure?() }
+            return
+        }
         let time = CMSampleBufferGetPresentationTimeStamp(buffer)
         if origin == nil {
             origin = time
@@ -75,14 +84,13 @@ final class Recorder {
         audio.append(buffer)
     }
 
+    /// done(false) chỉ khi chưa ghi được khung hình nào
     func finish(_ done: @escaping (Bool) -> Void) {
-        guard origin != nil, writer.status == .writing else {
-            writer.cancelWriting()
-            done(false)
-            return
-        }
+        // Lỗi giữa chừng thì không huỷ file: các đoạn đã ghi vẫn dùng được
+        guard origin != nil else { writer.cancelWriting(); done(false); return }
+        guard writer.status == .writing else { done(true); return }
         video.markAsFinished()
         audio?.markAsFinished()
-        writer.finishWriting { done(self.writer.status == .completed) }
+        writer.finishWriting { _ = self.writer; done(true) }
     }
 }

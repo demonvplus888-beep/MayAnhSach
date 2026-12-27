@@ -10,12 +10,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix: {os: [macos-26, macos-15-intel, macos-15]}
-    timeout-minutes: 40
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@v4
       - run: brew install xcodegen && xcodegen generate
-      - name: Test
-        run: swiftc -O -wmo Sources/Healer.swift Sources/Halo.swift Tests/main.swift -o /tmp/t && /tmp/t
+      - name: Unit test
+        run: swiftc -O -wmo Sources/Healer.swift Sources/Halo.swift Sources/Vault.swift Sources/ExposureGuard.swift Tests/main.swift -o /tmp/t && /tmp/t
       - name: Build
         run: |
           set -o pipefail
@@ -32,32 +32,15 @@ jobs:
           zip -qry MayAnhSach.ipa Payload
       - uses: actions/upload-artifact@v4
         with: {name: "MayAnhSach-ipa-${{ matrix.os }}", path: MayAnhSach.ipa, if-no-files-found: error}
+      # Chỉ phát hành IPA khi mọi bài thử trên máy giả lập đều đạt
+      - name: Simulator test
+        timeout-minutes: 45
+        run: bash Tests/simulator.sh
       - name: Release
         env: {GH_TOKEN: "${{ github.token }}"}
         run: |
           gh release view ban-moi-nhat >/dev/null 2>&1 || gh release create ban-moi-nhat --title "Máy ảnh sạch" --notes "File IPA chưa ký, cài bằng Sideloadly." --target "$GITHUB_SHA"
           gh release upload ban-moi-nhat MayAnhSach.ipa --clobber
-      - name: Simulator self test
-        continue-on-error: true
-        timeout-minutes: 12
-        run: |
-          xcodebuild -project MayAnhSach.xcodeproj -scheme MayAnhSach -configuration Release -sdk iphonesimulator \
-            -destination 'generic/platform=iOS Simulator' -derivedDataPath buildsim ARCHS=$(uname -m) CODE_SIGNING_ALLOWED=NO build > sim.log || { grep error: sim.log; exit 1; }
-          ID=$(xcrun simctl list devices available | grep -E "iPhone .*Pro Max" | tail -1 | grep -oE "[0-9A-F-]{36}")
-          xcrun simctl boot $ID; xcrun simctl bootstatus $ID
-          xcrun simctl install $ID buildsim/Build/Products/Release-iphonesimulator/MayAnhSach.app
-          xcrun simctl privacy $ID grant camera vn.trung.mayanhsach || true
-          xcrun simctl privacy $ID grant photos-add vn.trung.mayanhsach || true
-          xcrun simctl privacy $ID grant photos vn.trung.mayanhsach || true
-          xcrun simctl privacy $ID grant microphone vn.trung.mayanhsach || true
-          xcrun simctl launch --console-pty $ID vn.trung.mayanhsach --self-test > run.log 2>&1 &
-          for i in $(seq 60); do sleep 4; grep -q "SELFTEST DONE" run.log && break; done
-          for m in photo video; do
-            xcrun simctl terminate $ID vn.trung.mayanhsach || true
-            xcrun simctl launch $ID vn.trung.mayanhsach --demo-$m; sleep 6
-            xcrun simctl io $ID screenshot screen-$m.png
-          done
-          grep SELFTEST run.log || tail -40 run.log
       - name: Upload screenshot
         if: always()
         continue-on-error: true

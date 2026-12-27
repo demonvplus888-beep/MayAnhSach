@@ -63,7 +63,7 @@ enum LiveFixer {
 
             await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
                 let group = DispatchGroup()
-                let memory = HealMemory(), haloMemory = HaloMemory()
+                let memory = HealMemory()
                 for (i, pipe) in pipes.enumerated() {
                     group.enter()
                     var finished = false
@@ -76,7 +76,7 @@ enum LiveFixer {
                                 return
                             }
                             if pipe.heals, let pixels = CMSampleBufferGetImageBuffer(buffer) {
-                                PixelAccess.heal(pixels, flaws: flaws, zoom: zoom, memory: memory, haloMemory: haloMemory)
+                                PixelAccess.heal(pixels, flaws: flaws, zoom: zoom, memory: memory)
                             }
                             if !pipe.input.append(buffer) {
                                 finished = true
