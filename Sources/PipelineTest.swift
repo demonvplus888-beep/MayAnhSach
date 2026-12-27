@@ -175,7 +175,7 @@ enum PipelineTest {
         let time = Date().timeIntervalSince(start), base = green(clean), was = green(dirty) - base, now = fixed.map { green($0) - base } ?? 99
         let all = PhotoFixer.fix(dirty, flaws: Flaws(), zoom: 3, look: Look(lift: 0.2, sharpen: 0.5, style: .noir, amount: 1, ghost: true))
         return [
-            CheckLine(ok: was > 6 && abs(now) < 2, text: "Bóng đèn trong ảnh: độ xanh từ \(String(format: "%.1f", was)) còn \(String(format: "%.1f", now)), \(String(format: "%.1f", time)) giây"),
+            CheckLine(ok: was > 3.5 && abs(now) < 1.2, text: "Bóng đèn trong ảnh: độ xanh từ \(String(format: "%.1f", was)) còn \(String(format: "%.1f", now)), \(String(format: "%.1f", time)) giây"),
             CheckLine(ok: PhotoFixer.fix(clean, flaws: Flaws(), zoom: 3, look: Look(ghost: true)) == clean, text: "Bóng đèn: ảnh không có bóng thì giữ nguyên file gốc"),
             CheckLine(ok: all.map { abs(green($0)) < 1.5 } ?? false, text: "Ảnh có bộ lọc Đen trắng đậm: hết màu, vẫn lưu được")
         ]
