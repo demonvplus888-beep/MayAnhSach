@@ -1,4 +1,4 @@
-// Kiểm tra thuật toán: swiftc -O Sources/Healer.swift Tests/main.swift -o t && ./t
+// Kiểm tra thuật toán: swiftc -O -wmo Sources/Healer.swift Tests/main.swift -o t && ./t
 import Foundation
 
 var failed = 0
@@ -126,5 +126,50 @@ do {
     for y in 0..<h { for x in 0..<w { for k in 0..<3 { worst = max(worst, abs(map.at(x, y, k) - truth(x, y, k))) } } }
     check(worst < 3, "Dán kết quả AI liền viền, lệch lớn nhất \(worst)/255")
 }
+// Quầng tối mờ: nền phẳng, nền có cạnh, nền nhiều vân
+func haloTest<T>(_ type: T.Type, _ name: String, _ w: Int, _ h: Int, edge: Bool, texture: Double) where T: FixedWidthInteger & UnsignedInteger {
+    let halo = Halo(x: -0.076, y: -0.2), long = Double(max(w, h)), unit: Double = T.max > 255 ? 256 : 1
+    // Vị trí và độ đậm thật lệch một chút so với giá trị đặt sẵn, giống ngoài đời
+    let cx = Double(w) / 2 + (halo.x + (edge || texture > 0 ? 0 : 0.004)) * long, cy = Double(h) / 2 + (halo.y - (edge || texture > 0 ? 0 : 0.003)) * long, s = halo.span * long
+    let memory = HaloMemory()
+    var state = halo, ms = 0.0, before = 0.0, after = 0.0
+    for round in 0..<40 {
+        let f = Fake<T>(w, h, noise: 0, seed: 1)
+        var g = Rng(s: UInt64(round + 5))
+        let shift = texture > 0 ? round * 9 : 0
+        var clean = [Double](repeating: 0, count: w * h)
+        for j in 0..<h { for i in 0..<w {
+            let wall = 150.0 + 20 * Double(i) / Double(w)
+            var v = edge && Double(j) > cy + s * 0.5 + Double(i) * 0.1 - cx * 0.1 ? 70 : wall
+            if texture > 0 { v += texture * sin(Double(i + shift) / 11) * cos(Double(j + shift) / 13) }
+            clean[j * w + i] = v
+            let d = Double(HaloFixer.dark(Float(hypot(Double(i) - cx, Double(j) - cy) / s))) * 0.9
+            f.put(&f.y[j * (w + 32) + i], v * (1 - d) + 1.5 * (g.next() - 0.5))
+        } }
+        for j in 0..<h / 2 { for i in 0..<w / 2 { f.put(&f.c[j * (w + 32) + i * 2], 118); f.put(&f.c[j * (w + 32) + i * 2 + 1], 134) } }
+        func error() -> Double {
+            // Sai lệch trung bình theo ô 8×8 trong quầng: đúng thứ mắt nhìn thấy
+            var worst = 0.0
+            for b in Swift.stride(from: Int(cy - s), to: Int(cy + s), by: 8) { for a in Swift.stride(from: Int(cx - s), to: Int(cx + s), by: 8) {
+                var e = 0.0
+                for j in b..<b + 8 { for i in a..<a + 8 { e += Double(f.y[j * (w + 32) + i]) / unit - clean[j * w + i] } }
+                worst = max(worst, abs(e / 64))
+            } }
+            return worst
+        }
+        if round == 39 { before = error() }
+        let t = Date()
+        if let seen = HaloFixer.fix(YUVRegion(f.layers, black: 0)!, halo: state, zoom: 1, memory: memory, track: round % 8 == 0) {
+            state.x += (seen.x - state.x) * 0.4; state.y += (seen.y - state.y) * 0.4; state.strength += (seen.strength - state.strength) * 0.3
+        }
+        ms += Date().timeIntervalSince(t) * 1000 / 40
+        if round == 39 { after = error() }
+    }
+    check(after < (texture > 0 ? 5 : 1.5), "\(name): quầng tối từ \(String(format: "%.1f", before)) xuống \(String(format: "%.1f", after)) trên thang 255, \(String(format: "%.1f", ms)) ms")
+}
+haloTest(UInt8.self, "Tường trơn 1080p", 1920, 1080, edge: false, texture: 0)
+haloTest(UInt8.self, "Tường có cạnh gạch 1080p", 1920, 1080, edge: true, texture: 0)
+haloTest(UInt8.self, "Cảnh nhiều vân 1080p", 1920, 1080, edge: false, texture: 30)
+haloTest(UInt16.self, "Tường trơn 4K HDR", 3840, 2160, edge: false, texture: 0)
 print(failed == 0 ? "TẤT CẢ ĐẠT" : "\(failed) MỤC HỎNG")
 exit(failed == 0 ? 0 : 1)

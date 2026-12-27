@@ -23,6 +23,9 @@ targets:
         NSCameraUsageDescription: Dùng camera để chụp ảnh và quay video.
         NSMicrophoneUsageDescription: Dùng micro để thu tiếng khi quay video.
         NSPhotoLibraryAddUsageDescription: Lưu ảnh và video đã xoá chấm vào thư viện Ảnh.
+        NSPhotoLibraryUsageDescription: Lưu ảnh và video đã xoá chấm vào thư viện Ảnh.
+        UIFileSharingEnabled: true
+        LSSupportsOpeningDocumentsInPlace: true
         UILaunchScreen: {}
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
         ITSAppUsesNonExemptEncryption: false

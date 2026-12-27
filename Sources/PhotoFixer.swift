@@ -17,11 +17,11 @@ enum PhotoFixer {
     }
 
     /// Mở ảnh và xoá chấm trên điểm ảnh gốc của cảm biến.
-    static func open(_ data: Data, spots: [Spot], zoom: Double, ai: Bool = true) -> Opened? {
+    static func open(_ data: Data, flaws: Flaws, zoom: Double, ai: Bool = true) -> Opened? {
         guard let source = CGImageSourceCreateWithData(data as CFData, nil),
               let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else { return nil }
         let props = (CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any]) ?? [:]
-        if spots.isEmpty { return Opened(source: source, image: image, props: props) }
+        if flaws.isEmpty { return Opened(source: source, image: image, props: props) }
         let w = image.width, h = image.height
         var space = image.colorSpace ?? CGColorSpaceCreateDeviceRGB()
         if space.model != .rgb || !space.supportsOutput { space = CGColorSpaceCreateDeviceRGB() }
@@ -31,25 +31,26 @@ enum PhotoFixer {
         guard let raw = ctx.data else { return nil }
         let map = Bitmap<UInt8>(base: raw.assumingMemoryBound(to: UInt8.self), width: w, height: h,
                                 row: ctx.bytesPerRow, stride: 4, channels: 3)
+        if let halo = flaws.halo { HaloFixer.fix(RGBRegion(m: map), halo: halo, zoom: zoom) }
         if ai {
-            Inpainter.shared.healAll(spots, in: map, zoom: zoom)
+            Inpainter.shared.healAll(flaws.spots, in: map, zoom: zoom)
         } else {
-            Healer.healAll(spots, in: [Layer(map: map, scale: 1)], zoom: zoom)
+            Healer.healAll(flaws.spots, in: [Layer(map: map, scale: 1)], zoom: zoom)
         }
         guard let result = ctx.makeImage() else { return nil }
         return Opened(source: source, image: result, props: props)
     }
 
     /// Ảnh thường: giữ EXIF, mã ghép Live Photo và bản đồ sáng HDR.
-    static func fix(_ data: Data, spots: [Spot], zoom: Double) -> Data? {
-        if spots.isEmpty { return data }
-        guard let o = open(data, spots: spots, zoom: zoom) else { return nil }
+    static func fix(_ data: Data, flaws: Flaws, zoom: Double) -> Data? {
+        if flaws.isEmpty { return data }
+        guard let o = open(data, flaws: flaws, zoom: zoom) else { return nil }
         return encode(o.image, props: o.props) { dest in
             var kinds: [CFString] = [kCGImageAuxiliaryDataTypeHDRGainMap]
             if #available(iOS 18.0, *) { kinds.append(kCGImageAuxiliaryDataTypeISOGainMap) }
             for kind in kinds {
                 guard let info = CGImageSourceCopyAuxiliaryDataInfoAtIndex(o.source, 0, kind) as? [CFString: Any] else { continue }
-                CGImageDestinationAddAuxiliaryDataInfo(dest, kind, cleanGainMap(info, spots: spots, zoom: zoom) as CFDictionary)
+                CGImageDestinationAddAuxiliaryDataInfo(dest, kind, cleanGainMap(info, flaws: flaws, zoom: zoom) as CFDictionary)
             }
         }
     }
@@ -65,13 +66,13 @@ enum PhotoFixer {
     }
 
     /// Bản đồ sáng cũng có vết chấm, nên san phẳng chỗ đó theo viền.
-    private static func cleanGainMap(_ info: [CFString: Any], spots: [Spot], zoom: Double) -> [CFString: Any] {
+    private static func cleanGainMap(_ info: [CFString: Any], flaws: Flaws, zoom: Double) -> [CFString: Any] {
         guard var bytes = info[kCGImageAuxiliaryDataInfoData] as? Data,
               let desc = info[kCGImageAuxiliaryDataInfoDataDescription] as? [String: Any],
               let w = desc["Width"] as? Int, let h = desc["Height"] as? Int,
               let row = desc["BytesPerRow"] as? Int, let format = desc["PixelFormat"] as? Int,
               format == Int(kCVPixelFormatType_OneComponent8), bytes.count >= row * h else { return info }
-        for s in spots {
+        for s in flaws.spots {
             let c = Healer.circle(s, width: w, height: h, zoom: zoom)
             guard c.x - c.r > 0, c.y - c.r > 0, c.x + c.r < w, c.y + c.r < h else { continue }
             let start = bytes.startIndex
@@ -88,6 +89,14 @@ enum PhotoFixer {
                 }
             }
         }
+        if var halo = flaws.halo {
+            halo.strength = 0
+            bytes.withUnsafeMutableBytes { raw in
+                guard let p = raw.bindMemory(to: UInt8.self).baseAddress else { return }
+                let map = Bitmap<UInt8>(base: p, width: w, height: h, row: row, stride: 1, channels: 1)
+                HaloFixer.fix(GrayRegion(m: map), halo: halo, zoom: zoom, track: false)
+            }
+        }
         var out = info
         out[kCGImageAuxiliaryDataInfoData] = bytes
         return out
@@ -96,8 +105,8 @@ enum PhotoFixer {
     // MARK: Chân dung
 
     /// Tách chủ thể rồi làm mờ nền. Trả về nil khi không tìm thấy chủ thể.
-    static func portrait(_ data: Data, spots: [Spot], zoom: Double, strength: Double) -> Data? {
-        guard let o = open(data, spots: spots, zoom: zoom) else { return nil }
+    static func portrait(_ data: Data, flaws: Flaws, zoom: Double, strength: Double) -> Data? {
+        guard let o = open(data, flaws: flaws, zoom: zoom) else { return nil }
         let number = (o.props[kCGImagePropertyOrientation] as? NSNumber)?.uint32Value ?? 1
         let orientation = CGImagePropertyOrientation(rawValue: number) ?? .up
         let turned = CIImage(cgImage: o.image).oriented(orientation)
@@ -147,8 +156,8 @@ enum PhotoFixer {
     // MARK: Chụp đêm
 
     /// Căn các ảnh theo ảnh đầu rồi lấy trung bình để giảm nhiễu.
-    static func night(_ shots: [Data], spots: [Spot], zoom: Double) -> Data? {
-        guard let head = shots.first, let first = open(head, spots: spots, zoom: zoom) else { return nil }
+    static func night(_ shots: [Data], flaws: Flaws, zoom: Double) -> Data? {
+        guard let head = shots.first, let first = open(head, flaws: flaws, zoom: zoom) else { return nil }
         let base = CIImage(cgImage: first.image)
         let area = base.extent
         guard let linear = CGColorSpace(name: CGColorSpace.extendedLinearDisplayP3),
@@ -158,7 +167,7 @@ enum PhotoFixer {
 
         for data in shots.dropFirst() {
             autoreleasepool {
-                guard let next = open(data, spots: spots, zoom: zoom, ai: false), let tiny = shrink(next.image) else { return }
+                guard let next = open(data, flaws: flaws, zoom: zoom, ai: false), let tiny = shrink(next.image) else { return }
                 let request = VNTranslationalImageRegistrationRequest(targetedCGImage: tiny, options: [:])
                 try? VNImageRequestHandler(cgImage: small, options: [:]).perform([request])
                 guard let move = request.results?.first as? VNImageTranslationAlignmentObservation else { return }

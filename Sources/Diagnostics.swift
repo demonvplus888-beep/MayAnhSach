@@ -36,8 +36,10 @@ enum Diagnostics {
             var p: CVPixelBuffer?
             CVPixelBufferCreate(kCFAllocatorDefault, w, h, type, nil, &p)
             guard let p else { add(false, "\(name): không tạo được khung hình thử"); continue }
+            let test = Flaws(spots: [Spot(x: -0.073, y: -0.219, r: 0.0075)], halo: Halo(x: -0.079, y: -0.2115))
+            let memory = HealMemory(), haloMemory = HaloMemory()
             let start = Date()
-            for _ in 0..<20 { PixelAccess.heal(p, spots: [Spot(x: -0.073, y: -0.219)], zoom: 1, memory: nil) }
+            for _ in 0..<20 { PixelAccess.heal(p, flaws: test, zoom: 1, memory: memory, haloMemory: haloMemory) }
             let ms = Date().timeIntervalSince(start) * 50
             add(ms < (w > 2000 ? 12 : 3.5), "Vá \(name): " + String(format: "%.1f ms mỗi khung", ms))
         }

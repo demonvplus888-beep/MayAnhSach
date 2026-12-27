@@ -8,8 +8,22 @@ enum LiveFixer {
         let heals: Bool
     }
 
-    static func fix(_ url: URL, spots: [Spot], zoom: Double) async -> URL? {
-        if spots.isEmpty { return url }
+    /// Quá 12 giây thì bỏ phần Live, để ảnh vẫn được lưu.
+    static func fixInTime(_ url: URL, flaws: Flaws, zoom: Double) async -> URL? {
+        await withCheckedContinuation { (done: CheckedContinuation<URL?, Never>) in
+            let lock = NSLock()
+            var open = true
+            func finish(_ u: URL?) {
+                let first = lock.withLock { () -> Bool in defer { open = false }; return open }
+                if first { done.resume(returning: u) }
+            }
+            Task { finish(await fix(url, flaws: flaws, zoom: zoom)) }
+            DispatchQueue.global().asyncAfter(deadline: .now() + 12) { finish(nil) }
+        }
+    }
+
+    static func fix(_ url: URL, flaws: Flaws, zoom: Double) async -> URL? {
+        if flaws.isEmpty { return url }
         let asset = AVURLAsset(url: url)
         let out = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mov")
         do {
@@ -49,7 +63,7 @@ enum LiveFixer {
 
             await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
                 let group = DispatchGroup()
-                let memory = HealMemory()
+                let memory = HealMemory(), haloMemory = HaloMemory()
                 for (i, pipe) in pipes.enumerated() {
                     group.enter()
                     var finished = false
@@ -62,7 +76,7 @@ enum LiveFixer {
                                 return
                             }
                             if pipe.heals, let pixels = CMSampleBufferGetImageBuffer(buffer) {
-                                PixelAccess.heal(pixels, spots: spots, zoom: zoom, memory: memory)
+                                PixelAccess.heal(pixels, flaws: flaws, zoom: zoom, memory: memory, haloMemory: haloMemory)
                             }
                             if !pipe.input.append(buffer) {
                                 finished = true

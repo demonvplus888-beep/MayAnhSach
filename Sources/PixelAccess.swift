@@ -23,15 +23,25 @@ enum PixelAccess {
         return [Layer(map: luma, scale: 1), Layer(map: chroma, scale: 2)]
     }
 
-    static func heal(_ p: CVPixelBuffer, spots: [Spot], zoom: Double, memory: HealMemory?) {
-        guard !spots.isEmpty else { return }
+    /// Bù quầng tối trước, rồi vá các chấm. Trả về quầng vừa đo lại, nếu đo được.
+    @discardableResult
+    static func heal(_ p: CVPixelBuffer, flaws: Flaws, zoom: Double, memory: HealMemory? = nil,
+                     haloMemory: HaloMemory? = nil, track: Bool = false) -> Halo? {
+        guard !flaws.isEmpty else { return nil }
         CVPixelBufferLockBaseAddress(p, [])
         defer { CVPixelBufferUnlockBaseAddress(p, []) }
-        if isTenBit(p) {
-            if let l = layers(p, UInt16.self, step: 64) { Healer.healAll(spots, in: l, zoom: zoom, memory: memory) }
-        } else {
-            if let l = layers(p, UInt8.self, step: 1) { Healer.healAll(spots, in: l, zoom: zoom, memory: memory) }
+        let f = CVPixelBufferGetPixelFormatType(p)
+        let full = f == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange || f == kCVPixelFormatType_420YpCbCr10BiPlanarFullRange
+        func run<T>(_ l: [Layer<T>]?) -> Halo? {
+            guard let l else { return nil }
+            var seen: Halo?
+            if let halo = flaws.halo, let region = YUVRegion(l, black: full ? 0 : 0.0625) {
+                seen = HaloFixer.fix(region, halo: halo, zoom: zoom, memory: haloMemory, track: track)
+            }
+            Healer.healAll(flaws.spots, in: l, zoom: zoom, memory: memory)
+            return seen
         }
+        return isTenBit(p) ? run(layers(p, UInt16.self, step: 64)) : run(layers(p, UInt8.self, step: 1))
     }
 
     /// Toạ độ vào và ra: lệch so với tâm, chia cho cạnh dài, chưa nhân zoom.

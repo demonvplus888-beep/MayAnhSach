@@ -1,40 +1,77 @@
 import SwiftUI
 
+/// Bố cục phủ kín màn hình: hình tràn hai mép, nút nằm đè lên trên.
 struct ContentView: View {
     @EnvironmentObject var cam: CameraModel
 
     var body: some View {
-        ZStack {
-            Color.black.ignoresSafeArea()
-            if cam.denied {
-                DeniedView()
-            } else {
-                VStack(spacing: 10) {
-                    TopBar()
+        GeometryReader { geo in
+            ZStack(alignment: .top) {
+                Color.black
+                if cam.denied {
+                    DeniedView().frame(width: geo.size.width, height: geo.size.height)
+                } else {
+                    Backdrop(layer: cam.backdrop, mirrored: cam.isFront)
+                        .frame(width: geo.size.width, height: geo.size.height)
+                    Color.black.opacity(0.45)
                     Finder()
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    if !cam.message.isEmpty {
-                        Text(cam.message)
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
-                            .multilineTextAlignment(.center)
-                            .onTapGesture { cam.message = "" }
-                    }
-                    if cam.editing { SpotTools() } else { ZoomBar() }
-                    if cam.mode == .portrait, !cam.editing {
-                        HStack {
-                            Text("Độ mờ nền").font(.footnote)
-                            Slider(value: $cam.blurStrength, in: 0.3...2)
-                        }
-                        .padding(.horizontal, 28)
-                    }
-                    ModeBar()
-                    BottomBar()
+                        .frame(width: geo.size.width, height: finderHeight(geo.size))
+                        .offset(y: finderTop(geo.size))
+                    controls(geo.size)
                 }
-                .padding(.vertical, 8)
             }
         }
+        .ignoresSafeArea()
         .tint(.yellow)
+        .alert("Chưa lưu được vào Ảnh", isPresented: Binding(get: { cam.problem != nil }, set: { if !$0 { cam.problem = nil } })) {
+            if cam.needsPermission {
+                Button("Mở Cài đặt") {
+                    if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) }
+                }
+            }
+            Button("Đóng", role: .cancel) {}
+        } message: {
+            Text(cam.problem ?? "")
+        }
+    }
+
+    private func finderHeight(_ s: CGSize) -> CGFloat {
+        cam.mode.isVideo ? min(s.height, s.width * 16 / 9) : s.width * 4 / 3
+    }
+
+    private func finderTop(_ s: CGSize) -> CGFloat {
+        let room = s.height - finderHeight(s)
+        return cam.mode.isVideo ? room * 0.4 : room * 0.43
+    }
+
+    private func controls(_ s: CGSize) -> some View {
+        VStack(spacing: 0) {
+            TopBar().padding(.top, s.height * 0.072)
+            Spacer()
+            if !cam.message.isEmpty {
+                Text(cam.message)
+                    .font(.footnote)
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
+                    .background(Color.black.opacity(0.55), in: Capsule())
+                    .padding(.bottom, 8)
+                    .onTapGesture { cam.message = "" }
+            }
+            if cam.mode == .portrait, !cam.editing {
+                HStack {
+                    Text("Độ mờ nền").font(.footnote)
+                    Slider(value: $cam.blurStrength, in: 0.3...2)
+                }
+                .padding(.horizontal, 28)
+                .padding(.bottom, 6)
+            }
+            if cam.editing { SpotTools() } else { ZoomBar() }
+            ShutterButton().padding(.top, 18)
+            BottomBar().padding(.top, 14)
+        }
+        .padding(.bottom, s.height * 0.035)
+        .frame(width: s.width, height: s.height)
     }
 }
 
@@ -63,7 +100,7 @@ struct IconButton: View {
                 .font(.system(size: 18, weight: .medium))
                 .foregroundStyle(on ? Color.yellow : Color.white)
                 .frame(width: 44, height: 44)
-                .background(Color.white.opacity(0.12), in: Circle())
+                .background(Color.black.opacity(0.35), in: Circle())
         }
         .accessibilityLabel(label)
     }
@@ -116,7 +153,7 @@ struct TopBar: View {
                     .foregroundStyle(cam.timer > 0 ? Color.yellow : Color.white)
                     .frame(minWidth: 44, minHeight: 44)
                     .padding(.horizontal, cam.timer > 0 ? 8 : 0)
-                    .background(Color.white.opacity(0.12), in: Capsule())
+                    .background(Color.black.opacity(0.35), in: Capsule())
                 }
                 .accessibilityLabel("Hẹn giờ")
             }
@@ -162,7 +199,7 @@ struct FormatButtons: View {
                 .fixedSize()
                 .frame(minWidth: 40, minHeight: 44)
                 .padding(.horizontal, 6)
-                .background(Color.white.opacity(0.12), in: Capsule())
+                .background(Color.black.opacity(0.35), in: Capsule())
         }
     }
 }
@@ -191,7 +228,6 @@ struct Finder: View {
             .gesture(drag(geo.size))
             .simultaneousGesture(pinch)
         }
-        .aspectRatio(cam.mode.isVideo ? 9.0 / 16.0 : 3.0 / 4.0, contentMode: .fit)
         .clipped()
     }
 
@@ -302,7 +338,7 @@ struct ZoomBar: View {
                         .font(.system(size: on ? 14 : 13, weight: .semibold))
                         .foregroundStyle(on ? Color.yellow : Color.white)
                         .frame(width: 44, height: 44)
-                        .background(Color.white.opacity(on ? 0.2 : 0.1), in: Circle())
+                        .background(Color.black.opacity(on ? 0.6 : 0.35), in: Circle())
                 }
                 .accessibilityLabel("Zoom " + text(s))
             }
@@ -312,7 +348,7 @@ struct ZoomBar: View {
                         .font(.system(size: 13, weight: .semibold))
                         .foregroundStyle(cam.full48 ? Color.yellow : Color.white)
                         .frame(width: 60, height: 44)
-                        .background(Color.white.opacity(cam.full48 ? 0.2 : 0.1), in: Capsule())
+                        .background(Color.black.opacity(cam.full48 ? 0.6 : 0.35), in: Capsule())
                 }
                 .accessibilityLabel("Ảnh 48 megapixel")
             }
@@ -354,22 +390,46 @@ struct ModeBar: View {
     @EnvironmentObject var cam: CameraModel
 
     var body: some View {
-        HStack(spacing: 4) {
+        HStack(spacing: 0) {
             ForEach(Mode.allCases, id: \.self) { item($0) }
         }
+        .padding(3)
+        .background(Color.black.opacity(0.35), in: Capsule())
         .opacity(cam.isRecording ? 0 : 1)
     }
 
     private func item(_ m: Mode) -> some View {
         Button { cam.setMode(m) } label: {
             Text(m.title)
-                .font(.system(size: 13, weight: .semibold))
+                .font(.system(size: 12, weight: .semibold))
                 .fixedSize()
                 .foregroundStyle(cam.mode == m ? Color.yellow : Color.white)
-                .padding(.horizontal, 12)
-                .frame(minHeight: 38)
-                .background(Color.white.opacity(cam.mode == m ? 0.16 : 0), in: Capsule())
+                .padding(.horizontal, 9)
+                .frame(minHeight: 40)
+                .background(Color.white.opacity(cam.mode == m ? 0.2 : 0), in: Capsule())
         }
+    }
+}
+
+struct ShutterButton: View {
+    @EnvironmentObject var cam: CameraModel
+
+    var body: some View {
+        Button { cam.shutter() } label: { face }
+            .disabled(!cam.isReady || (cam.isBusy && !cam.isRecording))
+            .accessibilityLabel(!cam.mode.isVideo ? "Chụp" : (cam.isRecording ? "Dừng quay" : "Quay"))
+    }
+
+    private var face: some View {
+        ZStack {
+            Circle().stroke(Color.white, lineWidth: 4).frame(width: 76, height: 76)
+            RoundedRectangle(cornerRadius: cam.isRecording ? 8 : 32)
+                .fill(cam.mode.isVideo ? Color.red : Color.white)
+                .frame(width: cam.isRecording ? 32 : 64, height: cam.isRecording ? 32 : 64)
+                .opacity(cam.isBusy ? 0.4 : 1)
+            if cam.isBusy { ProgressView() }
+        }
+        .animation(.easeOut(duration: 0.2), value: cam.isRecording)
     }
 }
 
@@ -377,39 +437,24 @@ struct BottomBar: View {
     @EnvironmentObject var cam: CameraModel
 
     var body: some View {
-        HStack {
+        HStack(spacing: 8) {
             Button {
                 if let url = URL(string: "photos-redirect://") { UIApplication.shared.open(url) }
             } label: {
                 ZStack {
-                    Color.white.opacity(0.12)
+                    Color.black.opacity(0.35)
                     if let t = cam.thumb { Image(uiImage: t).resizable().scaledToFill() }
                 }
-                .frame(width: 52, height: 52)
-                .clipShape(RoundedRectangle(cornerRadius: 10))
+                .frame(width: 48, height: 48)
+                .clipShape(Circle())
             }
             .accessibilityLabel("Mở Ảnh")
             Spacer()
-            Button { cam.shutter() } label: { shutter }
-                .disabled(!cam.isReady || (cam.isBusy && !cam.isRecording))
-                .accessibilityLabel(!cam.mode.isVideo ? "Chụp" : (cam.isRecording ? "Dừng quay" : "Quay"))
+            ModeBar()
             Spacer()
             IconButton(icon: "arrow.triangle.2.circlepath", label: "Đổi camera") { cam.flip() }
-                .frame(width: 52)
                 .disabled(cam.isRecording)
         }
-        .padding(.horizontal, 28)
-        .padding(.bottom, 6)
-    }
-
-    private var shutter: some View {
-        ZStack {
-            Circle().stroke(Color.white, lineWidth: 4).frame(width: 76, height: 76)
-            RoundedRectangle(cornerRadius: cam.isRecording ? 8 : 32)
-                .fill(cam.mode.isVideo ? Color.red : Color.white)
-                .frame(width: cam.isRecording ? 32 : 64, height: cam.isRecording ? 32 : 64)
-                .opacity(cam.isBusy ? 0.5 : 1)
-        }
-        .animation(.easeOut(duration: 0.2), value: cam.isRecording)
+        .padding(.horizontal, 16)
     }
 }

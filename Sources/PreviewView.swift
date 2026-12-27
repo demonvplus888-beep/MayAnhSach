@@ -48,3 +48,28 @@ struct PreviewView: UIViewRepresentable {
         }
     }
 }
+
+/// Bản mờ của khung hình phủ kín phía sau, để màn hình không còn mảng đen.
+struct Backdrop: UIViewRepresentable {
+    let layer: AVSampleBufferDisplayLayer
+    let mirrored: Bool
+
+    func makeUIView(context: Context) -> PreviewView.Host {
+        let v = PreviewView.Host()
+        v.backgroundColor = .black
+        v.clipsToBounds = true
+        v.isUserInteractionEnabled = false
+        v.video = layer
+        layer.videoGravity = .resizeAspectFill
+        v.layer.addSublayer(layer)
+        let blur = UIVisualEffectView(effect: UIBlurEffect(style: .dark))
+        blur.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        v.addSubview(blur)
+        return v
+    }
+
+    func updateUIView(_ v: PreviewView.Host, context: Context) {
+        v.mirrored = mirrored
+        v.setNeedsLayout()
+    }
+}
