@@ -4,6 +4,10 @@ on:
   workflow_dispatch:
 permissions:
   contents: write
+# Đẩy bản mới thì huỷ lần chạy cũ
+concurrency:
+  group: ipa-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
   ipa:
     runs-on: ${{ matrix.os }}
@@ -13,7 +17,12 @@ jobs:
     timeout-minutes: 75
     steps:
       - uses: actions/checkout@v4
-      - run: brew install xcodegen && xcodegen generate
+      # Khởi động máy giả lập và biên dịch bản thử ngay từ đầu, chạy song song với bản IPA
+      - name: Prepare
+        run: |
+          curl -fsSL -o /tmp/xg.zip https://github.com/yonaskolb/XcodeGen/releases/latest/download/xcodegen.zip && unzip -q /tmp/xg.zip -d /tmp/xg \
+            && /tmp/xg/xcodegen/bin/xcodegen generate || { brew install xcodegen && xcodegen generate; }
+          nohup bash Tests/prepare.sh > prepare.log 2>&1 &
       - name: Unit test
         run: swiftc -O -wmo Sources/Healer.swift Sources/Halo.swift Sources/Vault.swift Sources/ExposureGuard.swift Tests/main.swift -o /tmp/t && /tmp/t
       - name: Build

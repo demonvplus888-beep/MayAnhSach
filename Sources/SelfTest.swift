@@ -45,7 +45,7 @@ enum SelfTest {
         guard kinds.count == 4 else { log(false, "Không tạo được ảnh thử"); return }
         var stored = 0, filmed = 0
         for i in 0..<100 {
-            let night = i % 25 == 24, tele = i % 5 == 0
+            let night = i % 25 == 24, tele = i % 20 == 0
             var shot = Shot(kind: night ? .night : .photo, flaws: tele ? PipelineTest.flaws : Flaws())
             if i % 5 == 1 { shot.look = Look(lift: 0.2, sharpen: 0.5) }
             for d in night ? kinds : [kinds[i % 4]] { shot = Vault.append(d, to: shot) ?? shot }

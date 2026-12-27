@@ -1,10 +1,9 @@
 #!/bin/bash
 # Chạy app trên máy giả lập iPhone Pro Max và chủ động tắt đột ngột để thử mất file
 APP=vn.trung.mayanhsach
-xcodebuild -project MayAnhSach.xcodeproj -scheme MayAnhSach -configuration Release -sdk iphonesimulator \
-  -destination 'generic/platform=iOS Simulator' -derivedDataPath buildsim ARCHS=$(uname -m) CODE_SIGNING_ALLOWED=NO build > sim.log || { grep error: sim.log; exit 1; }
-ID=$(xcrun simctl list devices available | grep -E "iPhone .*Pro Max" | tail -1 | grep -oE "[0-9A-F-]{36}")
-xcrun simctl boot "$ID"; xcrun simctl bootstatus "$ID"
+for _ in $(seq 900); do [ -f prepared ] && break; sleep 1; done
+grep -q "^OK$" prepared 2>/dev/null || { echo "Chuẩn bị máy giả lập hỏng"; tail -c 3000 prepare.log; exit 1; }
+ID=$(cat simulator.id)
 xcrun simctl install "$ID" buildsim/Build/Products/Release-iphonesimulator/MayAnhSach.app
 allow() { for p in camera photos-add photos microphone; do xcrun simctl privacy "$ID" grant $p $APP || true; done; }
 allow
