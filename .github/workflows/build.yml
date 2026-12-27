@@ -9,7 +9,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
-      matrix: {os: [macos-26]}
+      matrix: {os: [macos-26, macos-15-intel, macos-15]}
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
@@ -42,7 +42,7 @@ jobs:
         timeout-minutes: 12
         run: |
           xcodebuild -project MayAnhSach.xcodeproj -scheme MayAnhSach -configuration Release -sdk iphonesimulator \
-            -destination 'generic/platform=iOS Simulator' -derivedDataPath buildsim ARCHS=arm64 CODE_SIGNING_ALLOWED=NO build > sim.log || { grep error: sim.log; exit 1; }
+            -destination 'generic/platform=iOS Simulator' -derivedDataPath buildsim ARCHS=$(uname -m) CODE_SIGNING_ALLOWED=NO build > sim.log || { grep error: sim.log; exit 1; }
           ID=$(xcrun simctl list devices available | grep -E "iPhone .*Pro Max" | tail -1 | grep -oE "[0-9A-F-]{36}")
           xcrun simctl boot $ID; xcrun simctl bootstatus $ID
           xcrun simctl install $ID buildsim/Build/Products/Release-iphonesimulator/MayAnhSach.app
