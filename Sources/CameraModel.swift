@@ -232,6 +232,7 @@ final class CameraModel: NSObject, ObservableObject {
         if let b = PipelineTest.demoFrame(wide: m.isVideo) {
             frameCount = 0
             show(styler.apply(b, style: s, amount: 1))
+            native = false
         }
     }
 
@@ -329,7 +330,15 @@ final class CameraModel: NSObject, ObservableObject {
 
     /// Đang giao ảnh thì đợi xong mới đụng tới camera, để không mất tấm nào
     private func whenIdle(_ work: @escaping () -> Void) {
-        if inFlight == 0 { work() } else { later = work; message = "Đang nhận ảnh…" }
+        if inFlight == 0 { work(); return }
+        later = work
+        message = "Đang nhận ảnh…"
+        // Hệ thống không trả lời thì cũng không để nút bị kẹt
+        DispatchQueue.main.asyncAfter(deadline: .now() + 6) {
+            guard self.later != nil else { return }
+            self.inFlight = min(1, self.inFlight)
+            self.landed()
+        }
     }
 
     private func landed() {
