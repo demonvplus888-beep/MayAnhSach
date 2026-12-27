@@ -77,6 +77,10 @@ enum Vault {
         return (try? FileManager.default.moveItem(at: folder(shot.id), to: to.appendingPathComponent(shot.id))) != nil
     }
 
+    static func size(_ shot: Shot) -> Int {
+        shot.files.reduce(0) { $0 + (((try? FileManager.default.attributesOfItem(atPath: url(shot, $1).path))?[.size] as? Int) ?? 0) }
+    }
+
     static func remove(_ id: String) { try? FileManager.default.removeItem(at: folder(id)) }
 
     /// Dung lượng còn trống, tính bằng MB

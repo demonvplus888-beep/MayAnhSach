@@ -80,7 +80,7 @@ enum SelfTest {
                 r.appendVideo(b)
             }
             if let a = PipelineTest.tone(index: i) { r.appendAudio(a) }
-            if i % 30 == 29 { NSLog("FILMED %d", i / 30 + 1) }
+            if i % 30 == 29 { NSLog("FILMED %d, %d KB, lệch %.1f s", i / 30 + 1, Vault.size(shot) / 1000, Date().timeIntervalSince(start) - Double(i + 1) / 30) }
             let wait = Double(i + 1) / 30 - Date().timeIntervalSince(start)
             if wait > 0 { try? await Task.sleep(nanoseconds: UInt64(wait * 1e9)) }
         }

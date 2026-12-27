@@ -35,7 +35,7 @@ check() {
 start --self-test; finish 300
 mark; start --t-stress; finish 1200; check "Dồn liên tục" 100 100 20
 
-mark; start --t-kill-video; waitfor "FILMED 8" 120; crash
+mark; start --t-kill-video; waitfor "FILMED 8" 120; crash; grep -a FILMED part.log >> run.log
 start --t-recover-video; finish 120; check "Tắt khi đang quay" 0 0 1
 
 mark; start --t-kill-photo; waitfor "ONE SAVED" 180; crash
@@ -53,7 +53,7 @@ for m in photo video settings; do
   xcrun simctl io "$ID" screenshot screen-$m.png
 done
 
-grep -oE 'SELFTEST (OK|FAIL).*|KEPT.*' run.log
+grep -oE 'SELFTEST (OK|FAIL).*|KEPT.*|FILMED.*' run.log
 # Máy giả lập không có ống kính và chạy chậm hơn máy thật, nên bỏ qua các dòng đó
 BAD=$(grep -oE "SELFTEST FAIL.*" run.log | grep -vE "ống kính|[0-9] ms")
 OK=$(grep -c "SELFTEST OK" run.log)
