@@ -205,15 +205,24 @@ struct Finder: View {
     }
 
     private func marks(_ size: CGSize) -> some View {
-        let z = cam.digitalZoom
-        return ForEach(Array(cam.spots.enumerated()), id: \.element.id) { i, s in
-            // Cảm biến (x, y) sang màn hình dọc: (-y, x)
-            Circle()
-                .stroke(i == cam.selected ? Color.orange : Color.white, lineWidth: 2)
-                .frame(width: max(30, s.r * z * size.height * 2.6), height: max(30, s.r * z * size.height * 2.6))
-                .position(x: size.width / 2 - s.y * z * size.height, y: size.height / 2 + s.x * z * size.height)
+        ForEach(cam.spots) { s in
+            mark(s, in: size)
         }
         .allowsHitTesting(false)
+    }
+
+    /// Cảm biến (x, y) sang màn hình dọc: (-y, x)
+    private func mark(_ s: Spot, in size: CGSize) -> some View {
+        let long: Double = Double(size.height) * cam.digitalZoom
+        let side: CGFloat = CGFloat(max(30.0, s.r * long * 2.6))
+        let x: CGFloat = size.width / 2 - CGFloat(s.y * long)
+        let y: CGFloat = size.height / 2 + CGFloat(s.x * long)
+        let chosen: Bool = cam.spots.indices.contains(cam.selected) && cam.spots[cam.selected].id == s.id
+        let color: Color = chosen ? .orange : .white
+        return Circle()
+            .stroke(color, lineWidth: 2)
+            .frame(width: side, height: side)
+            .position(x: x, y: y)
     }
 
     private func drag(_ size: CGSize) -> some Gesture {
