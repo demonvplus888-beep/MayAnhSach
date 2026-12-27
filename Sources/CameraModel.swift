@@ -771,7 +771,6 @@ final class CameraModel: NSObject, ObservableObject {
         ticks = 0
         let rate = mode == .slow ? slowFps : fps
         let slow = mode == .slow ? rate / 30 : 1
-        let sound = AVCaptureDevice.authorizationStatus(for: .audio) == .authorized
         DispatchQueue.main.async { UIApplication.shared.isIdleTimerDisabled = true }
         clock = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { _ in
             self.seconds += 1
@@ -784,6 +783,8 @@ final class CameraModel: NSObject, ObservableObject {
         sessionQueue.async {
             let angle = self.rotation?.videoRotationAngleForHorizonLevelCapture ?? 90
             let bright = self.usesHDR
+            // Chỉ mở đường tiếng khi micro thật sự đang chạy
+            let sound = self.audioOutput.connection(with: .audio)?.isActive ?? false
             self.frameQueue.async {
                 let size = self.frameSize
                 self.dropped = 0

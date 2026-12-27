@@ -136,6 +136,30 @@ enum PipelineTest {
         return buffer
     }
 
+    /// Tiếng 440 Hz, một kênh 48 kHz, dài bằng một khung hình 30 fps
+    static func tone(index: Int) -> CMSampleBuffer? {
+        let n = 1600
+        let wave = (0..<n).map { Int16(8000 * sin(Double(index * n + $0) * 2 * .pi * 440 / 48000)) }
+        var info = AudioStreamBasicDescription(mSampleRate: 48000, mFormatID: kAudioFormatLinearPCM,
+                                               mFormatFlags: kAudioFormatFlagIsSignedInteger | kAudioFormatFlagIsPacked,
+                                               mBytesPerPacket: 2, mFramesPerPacket: 1, mBytesPerFrame: 2,
+                                               mChannelsPerFrame: 1, mBitsPerChannel: 16, mReserved: 0)
+        var format: CMAudioFormatDescription?
+        CMAudioFormatDescriptionCreate(allocator: nil, asbd: &info, layoutSize: 0, layout: nil, magicCookieSize: 0,
+                                       magicCookie: nil, extensions: nil, formatDescriptionOut: &format)
+        var block: CMBlockBuffer?
+        CMBlockBufferCreateWithMemoryBlock(allocator: nil, memoryBlock: nil, blockLength: n * 2, blockAllocator: nil,
+                                           customBlockSource: nil, offsetToData: 0, dataLength: n * 2,
+                                           flags: kCMBlockBufferAssureMemoryNowFlag, blockBufferOut: &block)
+        guard let format, let block else { return nil }
+        wave.withUnsafeBytes { _ = CMBlockBufferReplaceDataBytes(with: $0.baseAddress!, blockBuffer: block, offsetIntoDestination: 0, dataLength: n * 2) }
+        var buffer: CMSampleBuffer?
+        CMAudioSampleBufferCreateReadyWithPacketDescriptions(allocator: nil, dataBuffer: block, formatDescription: format,
+                                                             sampleCount: n, presentationTimeStamp: CMTime(value: Int64(index * n), timescale: 48000),
+                                                             packetDescriptions: nil, sampleBufferOut: &buffer)
+        return buffer
+    }
+
     static func movie(hdr: Bool, slow: Int, to url: URL? = nil, frames: Int = 20) async -> URL? {
         let width = 1920, height = 1080
         let to = url ?? FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mov")

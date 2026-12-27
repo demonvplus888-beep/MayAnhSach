@@ -48,7 +48,7 @@ start --t-denied; finish 120
 xcrun simctl terminate "$ID" $APP; allow
 mark; start --t-allowed; finish 120; check "Cho quyền lại" 3 3 0
 
-for m in photo video; do
+for m in photo video settings; do
   xcrun simctl terminate "$ID" $APP
   xcrun simctl launch "$ID" $APP --demo-$m; sleep 6
   xcrun simctl io "$ID" screenshot screen-$m.png

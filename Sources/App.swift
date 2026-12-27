@@ -5,9 +5,13 @@ struct MayAnhSachApp: App {
     @StateObject private var camera = CameraModel()
     @Environment(\.scenePhase) private var phase
 
+    @ViewBuilder private var root: some View {
+        if ProcessInfo.processInfo.arguments.contains("--demo-settings") { SettingsView() } else { ContentView() }
+    }
+
     var body: some Scene {
         WindowGroup {
-            ContentView()
+            root
                 .environmentObject(camera)
                 .preferredColorScheme(.dark)
                 .statusBarHidden()
@@ -19,6 +23,7 @@ struct MayAnhSachApp: App {
                         NSLog("SELFTEST DONE")
                     }
                     if await SelfTest.runIfAsked() { return }
+                    if ProcessInfo.processInfo.arguments.contains("--demo-settings") { return }
                     if ProcessInfo.processInfo.arguments.contains("--demo-photo") { camera.demo(.photo); return }
                     if ProcessInfo.processInfo.arguments.contains("--demo-video") { camera.demo(.video); return }
                     await camera.boot()

@@ -73,12 +73,13 @@ enum SelfTest {
         let shot = Shot(kind: .video, files: ["video.mov"])
         Vault.write(shot)
         guard let r = try? Recorder(url: Vault.url(shot, "video.mov"), width: 1920, height: 1080, angle: 90, fps: 30, slow: 1,
-                                    hdr: false, prores: false, sound: false) else { log(false, "Không tạo được bộ ghi"); return }
+                                    hdr: false, prores: false, sound: true) else { log(false, "Không tạo được bộ ghi"); return }
         let start = Date()
         for i in 0..<9000 {
             if let p = PipelineTest.pixels(1920, 1080, hdr: false, level: Int32(60 + i % 120)), let b = PipelineTest.sample(p, index: i, rate: 30) {
                 r.appendVideo(b)
             }
+            if let a = PipelineTest.tone(index: i) { r.appendAudio(a) }
             if i % 30 == 29 { NSLog("FILMED %d", i / 30 + 1) }
             let wait = Double(i + 1) / 30 - Date().timeIntervalSince(start)
             if wait > 0 { try? await Task.sleep(nanoseconds: UInt64(wait * 1e9)) }
@@ -89,6 +90,8 @@ enum SelfTest {
         guard let s = Vault.all().first(where: { $0.kind == .video }) else { log(false, "Tắt khi đang quay: không thấy file"); return }
         let info = await Saver.movieInfo(Vault.url(s, "video.mov"))
         log((info?.seconds ?? 0) > 5, "Tắt khi đang quay: cứu được \(String(format: "%.1f", info?.seconds ?? 0)) giây")
+        let sound = try? await AVURLAsset(url: Vault.url(s, "video.mov")).loadTracks(withMediaType: .audio).first?.load(.timeRange).duration.seconds
+        log((sound ?? 0) > 5, "Tắt khi đang quay: cứu được \(String(format: "%.1f", sound ?? 0)) giây tiếng")
         Saver.shared.retryAll()
         await Saver.shared.finishAll()
         log(Vault.all().isEmpty, "Tắt khi đang quay: kho tạm còn \(Vault.all().count) file")

@@ -45,4 +45,4 @@ jobs:
         if: always()
         continue-on-error: true
         env: {GH_TOKEN: "${{ github.token }}"}
-        run: gh release upload ban-moi-nhat screen-photo.png screen-video.png run.log --clobber
+        run: gh release upload ban-moi-nhat screen-photo.png screen-video.png screen-settings.png run.log --clobber
