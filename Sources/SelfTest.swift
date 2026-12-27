@@ -1,30 +1,23 @@
 import AVFoundation
 import Foundation
-import Photos
 
 /// Các bài thử không mất file. Máy build gọi app với từng cờ, có lần tắt app đột ngột ở giữa.
 enum SelfTest {
     private static func log(_ ok: Bool, _ text: String) { NSLog("SELFTEST %@ %@", ok ? "OK" : "FAIL", text) }
 
-    private static func library() -> (photos: Int, videos: Int) {
-        (PHAsset.fetchAssets(with: .image, options: nil).count, PHAsset.fetchAssets(with: .video, options: nil).count)
-    }
-
-    private static func remember() {
-        let l = library()
-        UserDefaults.standard.set([l.photos, l.videos], forKey: "test.base")
-        UserDefaults.standard.synchronize()
-    }
-
-    private static func gained() -> (photos: Int, videos: Int) {
-        let b = UserDefaults.standard.array(forKey: "test.base") as? [Int] ?? [0, 0]
-        let l = library()
-        return (l.photos - b[0], l.videos - b[1])
-    }
+    /// Số lần thư viện Ảnh báo đã nhận. Tests/simulator.sh đếm lại độc lập trong thư viện của máy.
+    private static var received = 0
 
     static func runIfAsked() async -> Bool {
         let args = ProcessInfo.processInfo.arguments
         guard let name = args.first(where: { $0.hasPrefix("--t-") }) else { return false }
+        Saver.shared.onEvent = { e in
+            switch e {
+            case .saved: received += 1; NSLog("ONE SAVED %d", received)
+            case .kept(let p): NSLog("KEPT %@", p.text)
+            case .pending: break
+            }
+        }
         await Task.detached {
             switch name {
             case "--t-stress": await stress()
@@ -44,7 +37,6 @@ enum SelfTest {
     /// 100 ảnh và 20 video dồn liên tục, thêm một video hỏng nằm giữa
     private static func stress() async {
         for s in Vault.all() { Vault.remove(s.id) }
-        remember()
         var broken = Shot(kind: .video, files: ["video.mov"])
         broken.attempts = 2
         Vault.write(broken)
@@ -69,9 +61,7 @@ enum SelfTest {
         }
         Saver.shared.retryAll()
         await Saver.shared.finishAll()
-        let g = gained()
         log(stored == 100 && filmed == 20, "Dồn liên tục: ghi xuống máy \(stored) ảnh, \(filmed) video")
-        log(g.photos == 100 && g.videos == 20, "Dồn liên tục: thư viện nhận \(g.photos)/100 ảnh, \(g.videos)/20 video")
         log(Vault.all().isEmpty, "Dồn liên tục: kho tạm còn \(Vault.all().count) file")
         let aside = Vault.root.deletingLastPathComponent().appendingPathComponent("Khong mo duoc/\(broken.id)/video.mov")
         log(FileManager.default.fileExists(atPath: aside.path), "Video hỏng được giữ riêng, không làm kẹt file khác")
@@ -80,7 +70,6 @@ enum SelfTest {
     /// Quay theo thời gian thật cho tới khi bị tắt
     private static func filmForever() async {
         for s in Vault.all() { Vault.remove(s.id) }
-        remember()
         let shot = Shot(kind: .video, files: ["video.mov"])
         Vault.write(shot)
         guard let r = try? Recorder(url: Vault.url(shot, "video.mov"), width: 1920, height: 1080, angle: 90, fps: 30, slow: 1,
@@ -102,16 +91,14 @@ enum SelfTest {
         log((info?.seconds ?? 0) > 5, "Tắt khi đang quay: cứu được \(String(format: "%.1f", info?.seconds ?? 0)) giây")
         Saver.shared.retryAll()
         await Saver.shared.finishAll()
-        log(gained().videos == 1 && Vault.all().isEmpty, "Tắt khi đang quay: đã lưu vào thư viện \(gained().videos) video")
+        log(Vault.all().isEmpty, "Tắt khi đang quay: kho tạm còn \(Vault.all().count) file")
     }
 
     private static func seedPhotos() async {
         for s in Vault.all() { Vault.remove(s.id) }
-        remember()
         guard let d = PipelineTest.photo(shift: 0) else { return }
         for _ in 0..<10 { _ = Vault.append(d, to: Shot(kind: .photo, flaws: PipelineTest.flaws)) }
         NSLog("SEEDED %d", Vault.all().count)
-        Saver.shared.onEvent = { e in if case .saved = e { NSLog("ONE SAVED") } }
         Saver.shared.retryAll()
         await Saver.shared.finishAll()
     }
@@ -120,8 +107,7 @@ enum SelfTest {
         let left = Vault.all().count
         Saver.shared.retryAll()
         await Saver.shared.finishAll()
-        let n = gained().photos
-        log(left > 0 && Vault.all().isEmpty && (10...11).contains(n), "Tắt khi đang xử lý ảnh: còn dở \(left), sau khi mở lại thư viện có \(n)/10 ảnh")
+        log(left > 0 && Vault.all().isEmpty, "Tắt khi đang xử lý ảnh: còn dở \(left), mở lại đã làm tiếp xong")
     }
 
     private static func denied() async {
@@ -134,9 +120,8 @@ enum SelfTest {
     }
 
     private static func allowed() async {
-        remember()
         Saver.shared.retryAll()
         await Saver.shared.finishAll()
-        log(gained().photos == 3 && Vault.all().isEmpty, "Cho quyền lại: đã lưu \(gained().photos)/3 ảnh")
+        log(Vault.all().isEmpty, "Cho quyền lại: kho tạm còn \(Vault.all().count) file")
     }
 }
