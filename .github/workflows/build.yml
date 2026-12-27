@@ -1,0 +1,29 @@
+name: Build IPA
+on:
+  push:
+  workflow_dispatch:
+jobs:
+  ipa:
+    runs-on: macos-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - run: brew install xcodegen && xcodegen generate
+      - name: Test
+        run: swiftc -O Sources/Healer.swift Tests/main.swift -o /tmp/t && /tmp/t
+      - name: Build
+        run: |
+          set -o pipefail
+          xcodebuild -project MayAnhSach.xcodeproj -scheme MayAnhSach -configuration Release \
+            -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build | tee build.log
+      - name: Show errors
+        if: failure()
+        run: grep -E "error:" build.log | sort -u || true
+      - name: Package
+        run: |
+          mkdir Payload
+          cp -R build/Build/Products/Release-iphoneos/MayAnhSach.app Payload/
+          zip -qry MayAnhSach.ipa Payload
+      - uses: actions/upload-artifact@v4
+        with: {name: MayAnhSach-ipa, path: MayAnhSach.ipa, if-no-files-found: error}

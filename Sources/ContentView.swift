@@ -1,0 +1,406 @@
+import SwiftUI
+
+struct ContentView: View {
+    @EnvironmentObject var cam: CameraModel
+
+    var body: some View {
+        ZStack {
+            Color.black.ignoresSafeArea()
+            if cam.denied {
+                DeniedView()
+            } else {
+                VStack(spacing: 10) {
+                    TopBar()
+                    Finder()
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    if !cam.message.isEmpty {
+                        Text(cam.message)
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center)
+                            .onTapGesture { cam.message = "" }
+                    }
+                    if cam.editing { SpotTools() } else { ZoomBar() }
+                    if cam.mode == .portrait, !cam.editing {
+                        HStack {
+                            Text("Độ mờ nền").font(.footnote)
+                            Slider(value: $cam.blurStrength, in: 0.3...2)
+                        }
+                        .padding(.horizontal, 28)
+                    }
+                    ModeBar()
+                    BottomBar()
+                }
+                .padding(.vertical, 8)
+            }
+        }
+        .tint(.yellow)
+    }
+}
+
+struct DeniedView: View {
+    var body: some View {
+        VStack(spacing: 16) {
+            Text("Chưa có quyền dùng camera").font(.title3.bold())
+            Button("Mở Cài đặt") {
+                if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) }
+            }
+            .buttonStyle(.borderedProminent)
+            .foregroundStyle(.black)
+        }
+    }
+}
+
+struct IconButton: View {
+    let icon: String
+    let label: String
+    var on = false
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: icon)
+                .font(.system(size: 18, weight: .medium))
+                .foregroundStyle(on ? Color.yellow : Color.white)
+                .frame(width: 44, height: 44)
+                .background(Color.white.opacity(0.12), in: Circle())
+        }
+        .accessibilityLabel(label)
+    }
+}
+
+struct TopBar: View {
+    @EnvironmentObject var cam: CameraModel
+
+    private var flashIcon: String {
+        switch cam.flash {
+        case .on: return "bolt.fill"
+        case .off: return "bolt.slash.fill"
+        default: return "bolt.badge.automatic.fill"
+        }
+    }
+
+    var body: some View {
+        HStack {
+            if !cam.mode.isVideo {
+                IconButton(icon: flashIcon, label: "Đèn flash", on: cam.flash == .on) {
+                    cam.flash = cam.flash == .auto ? .on : (cam.flash == .on ? .off : .auto)
+                }
+            }
+            if cam.mode == .photo {
+                IconButton(icon: cam.live ? "livephoto" : "livephoto.slash", label: "Live Photo", on: cam.live) {
+                    cam.live.toggle()
+                    cam.reload()
+                }
+                IconButton(icon: cam.night ? "moon.fill" : "moon", label: "Chụp đêm", on: cam.night) { cam.night.toggle() }
+            }
+            if cam.mode.isVideo, !cam.isRecording { FormatButtons() }
+            Spacer()
+            if cam.isRecording {
+                Text(String(format: "%02d:%02d", cam.seconds / 60, cam.seconds % 60))
+                    .font(.headline.monospacedDigit())
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 4)
+                    .background(Color.red, in: Capsule())
+            }
+            Spacer()
+            if !cam.mode.isVideo {
+                Button {
+                    cam.timer = cam.timer == 0 ? 3 : (cam.timer == 3 ? 10 : 0)
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "timer")
+                        if cam.timer > 0 { Text("\(cam.timer)s") }
+                    }
+                    .font(.system(size: 17, weight: .medium))
+                    .foregroundStyle(cam.timer > 0 ? Color.yellow : Color.white)
+                    .frame(minWidth: 44, minHeight: 44)
+                    .padding(.horizontal, cam.timer > 0 ? 8 : 0)
+                    .background(Color.white.opacity(0.12), in: Capsule())
+                }
+                .accessibilityLabel("Hẹn giờ")
+            }
+            IconButton(icon: "grid", label: "Lưới", on: cam.grid) { cam.grid.toggle() }
+            if !cam.isFront {
+                IconButton(icon: "bandage", label: "Chỉnh chấm", on: cam.editing) {
+                    cam.editing.toggle()
+                    cam.showOriginal = false
+                }
+            }
+        }
+        .padding(.horizontal, 16)
+    }
+}
+
+struct FormatButtons: View {
+    @EnvironmentObject var cam: CameraModel
+
+    var body: some View {
+        if cam.mode == .video {
+            pill(cam.fourK ? "4K" : "HD") { cam.fourK.toggle(); cam.reload() }
+            pill("\(cam.fps)") {
+                cam.fps = cam.fps == 24 ? 30 : (cam.fps == 30 && !cam.prores ? 60 : 24)
+                cam.reload()
+            }
+            pill("HDR", on: cam.hdr) { cam.hdr.toggle(); cam.reload() }
+            pill("ProRes", on: cam.prores) {
+                cam.prores.toggle()
+                if cam.prores, cam.fps == 60 { cam.fps = 30 }
+                if cam.prores { cam.message = "ProRes rất nặng, 4K khoảng 6 GB mỗi phút." }
+                cam.reload()
+            }
+        } else {
+            pill("\(cam.slowFps) fps") { cam.slowFps = cam.slowFps == 120 ? 240 : 120; cam.reload() }
+        }
+    }
+
+    private func pill(_ text: String, on: Bool = false, _ action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(text)
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(on ? Color.yellow : Color.white)
+                .fixedSize()
+                .frame(minWidth: 40, minHeight: 44)
+                .padding(.horizontal, 6)
+                .background(Color.white.opacity(0.12), in: Capsule())
+        }
+    }
+}
+
+struct Finder: View {
+    @EnvironmentObject var cam: CameraModel
+    @State private var pinchStart: Double?
+    @State private var focusPoint: CGPoint?
+    @State private var bias: Float = 0
+    @State private var hideFocus: Task<Void, Never>?
+
+    var body: some View {
+        GeometryReader { geo in
+            ZStack {
+                PreviewView(layer: cam.display, mirrored: cam.isFront, onButton: { cam.shutter() })
+                if cam.grid { GridLines().stroke(Color.white.opacity(0.35), lineWidth: 0.7) }
+                if cam.grid, !cam.editing { LevelView() }
+                if cam.editing { marks(geo.size) }
+                if let p = focusPoint, !cam.editing { focusBox.position(p) }
+                if cam.countdown > 0 {
+                    Text("\(cam.countdown)").font(.system(size: 110, weight: .semibold)).shadow(radius: 8)
+                }
+                Color.black.opacity(cam.blink ? 1 : 0)
+            }
+            .contentShape(Rectangle())
+            .gesture(drag(geo.size))
+            .simultaneousGesture(pinch)
+        }
+        .aspectRatio(cam.mode.isVideo ? 9.0 / 16.0 : 3.0 / 4.0, contentMode: .fit)
+        .clipped()
+    }
+
+    private var focusBox: some View {
+        HStack(spacing: 6) {
+            Rectangle().stroke(Color.yellow, lineWidth: 1.5).frame(width: 74, height: 74)
+            Image(systemName: "sun.max.fill")
+                .foregroundStyle(.yellow)
+                .offset(y: CGFloat(-bias) * 16)
+        }
+    }
+
+    private func marks(_ size: CGSize) -> some View {
+        let z = cam.digitalZoom
+        return ForEach(Array(cam.spots.enumerated()), id: \.element.id) { i, s in
+            // Cảm biến (x, y) sang màn hình dọc: (-y, x)
+            Circle()
+                .stroke(i == cam.selected ? Color.orange : Color.white, lineWidth: 2)
+                .frame(width: max(30, s.r * z * size.height * 2.6), height: max(30, s.r * z * size.height * 2.6))
+                .position(x: size.width / 2 - s.y * z * size.height, y: size.height / 2 + s.x * z * size.height)
+        }
+        .allowsHitTesting(false)
+    }
+
+    private func drag(_ size: CGSize) -> some Gesture {
+        DragGesture(minimumDistance: 0)
+            .onChanged { g in
+                if !cam.editing, focusPoint != nil, abs(g.translation.height) > 12 {
+                    bias = Float(max(-3, min(3, -g.translation.height / 60)))
+                    cam.setBias(bias)
+                }
+            }
+            .onEnded { g in
+                guard pinchStart == nil, hypot(g.translation.width, g.translation.height) < 10 else { return }
+                tap(g.location, size)
+            }
+    }
+
+    private func tap(_ p: CGPoint, _ size: CGSize) {
+        if cam.editing {
+            let ux = (p.x - size.width / 2) / size.height
+            let uy = (p.y - size.height / 2) / size.height
+            cam.tapSpot(x: Double(uy), y: Double(-ux))
+            return
+        }
+        focusPoint = p
+        bias = 0
+        let across = Double(p.x / size.width)
+        cam.focus(x: Double(p.y / size.height), y: cam.isFront ? across : 1 - across)
+        hideFocus?.cancel()
+        hideFocus = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 4_000_000_000)
+            if !Task.isCancelled { focusPoint = nil }
+        }
+    }
+
+    private var pinch: some Gesture {
+        MagnifyGesture()
+            .onChanged { g in
+                if pinchStart == nil { pinchStart = cam.zoom }
+                cam.setZoom((pinchStart ?? 1) * Double(g.magnification))
+            }
+            .onEnded { _ in
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { pinchStart = nil }
+            }
+    }
+}
+
+struct GridLines: Shape {
+    func path(in r: CGRect) -> Path {
+        var p = Path()
+        for i in 1...2 {
+            let x = r.width * CGFloat(i) / 3, y = r.height * CGFloat(i) / 3
+            p.move(to: CGPoint(x: x, y: 0))
+            p.addLine(to: CGPoint(x: x, y: r.height))
+            p.move(to: CGPoint(x: 0, y: y))
+            p.addLine(to: CGPoint(x: r.width, y: y))
+        }
+        return p
+    }
+}
+
+struct ZoomBar: View {
+    @EnvironmentObject var cam: CameraModel
+
+    private func text(_ v: Double) -> String {
+        let s = v == v.rounded() ? String(Int(v)) : String(format: "%.1f", v)
+        return s.replacingOccurrences(of: ".", with: ",")
+    }
+
+    var body: some View {
+        let list = cam.isFront ? [1.0] : cam.stops
+        let active = list.last { $0 <= cam.zoom + 0.001 }
+        HStack(spacing: 8) {
+            ForEach(list, id: \.self) { s in
+                let on = s == active
+                Button { cam.setZoom(s) } label: {
+                    Text(on ? text((cam.zoom * 10).rounded() / 10) + "×" : text(s))
+                        .font(.system(size: on ? 14 : 13, weight: .semibold))
+                        .foregroundStyle(on ? Color.yellow : Color.white)
+                        .frame(width: 44, height: 44)
+                        .background(Color.white.opacity(on ? 0.2 : 0.1), in: Circle())
+                }
+                .accessibilityLabel("Zoom " + text(s))
+            }
+            if cam.mode == .photo, !cam.isFront, cam.zoom >= 1, cam.zoom < (cam.stops.last ?? 3) {
+                Button { cam.full48.toggle(); cam.reload() } label: {
+                    Text("48MP")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(cam.full48 ? Color.yellow : Color.white)
+                        .frame(width: 60, height: 44)
+                        .background(Color.white.opacity(cam.full48 ? 0.2 : 0.1), in: Capsule())
+                }
+                .accessibilityLabel("Ảnh 48 megapixel")
+            }
+        }
+    }
+}
+
+struct SpotTools: View {
+    @EnvironmentObject var cam: CameraModel
+
+    @State private var checking = false
+
+    private var size: Binding<Double> {
+        Binding(get: { cam.spots.indices.contains(cam.selected) ? cam.spots[cam.selected].r : 0.011 },
+                set: { cam.resizeSpot($0) })
+    }
+
+    var body: some View {
+        VStack(spacing: 6) {
+            HStack {
+                Text("Chạm vào chấm để thêm").font(.footnote).foregroundStyle(.secondary)
+                Spacer()
+                Button("Kiểm tra máy") { checking = true }.font(.footnote)
+            }
+            HStack(spacing: 12) {
+                Button(cam.showOriginal ? "Xem đã xoá" : "Xem gốc") { cam.showOriginal.toggle() }
+                Slider(value: size, in: 0.003...0.04).accessibilityLabel("Cỡ vùng xoá")
+                Button("Bỏ chấm", role: .destructive) { cam.removeSpot() }
+            }
+            .disabled(cam.spots.isEmpty)
+            .font(.subheadline.weight(.medium))
+        }
+        .padding(.horizontal, 16)
+        .sheet(isPresented: $checking) { DiagnosticsView() }
+    }
+}
+
+struct ModeBar: View {
+    @EnvironmentObject var cam: CameraModel
+
+    var body: some View {
+        HStack(spacing: 4) {
+            ForEach(Mode.allCases, id: \.self) { item($0) }
+        }
+        .opacity(cam.isRecording ? 0 : 1)
+    }
+
+    private func item(_ m: Mode) -> some View {
+        Button { cam.setMode(m) } label: {
+            Text(m.title)
+                .font(.system(size: 13, weight: .semibold))
+                .fixedSize()
+                .foregroundStyle(cam.mode == m ? Color.yellow : Color.white)
+                .padding(.horizontal, 12)
+                .frame(minHeight: 38)
+                .background(Color.white.opacity(cam.mode == m ? 0.16 : 0), in: Capsule())
+        }
+    }
+}
+
+struct BottomBar: View {
+    @EnvironmentObject var cam: CameraModel
+
+    var body: some View {
+        HStack {
+            Button {
+                if let url = URL(string: "photos-redirect://") { UIApplication.shared.open(url) }
+            } label: {
+                ZStack {
+                    Color.white.opacity(0.12)
+                    if let t = cam.thumb { Image(uiImage: t).resizable().scaledToFill() }
+                }
+                .frame(width: 52, height: 52)
+                .clipShape(RoundedRectangle(cornerRadius: 10))
+            }
+            .accessibilityLabel("Mở Ảnh")
+            Spacer()
+            Button { cam.shutter() } label: { shutter }
+                .disabled(!cam.isReady || (cam.isBusy && !cam.isRecording))
+                .accessibilityLabel(!cam.mode.isVideo ? "Chụp" : (cam.isRecording ? "Dừng quay" : "Quay"))
+            Spacer()
+            IconButton(icon: "arrow.triangle.2.circlepath", label: "Đổi camera") { cam.flip() }
+                .frame(width: 52)
+                .disabled(cam.isRecording)
+        }
+        .padding(.horizontal, 28)
+        .padding(.bottom, 6)
+    }
+
+    private var shutter: some View {
+        ZStack {
+            Circle().stroke(Color.white, lineWidth: 4).frame(width: 76, height: 76)
+            RoundedRectangle(cornerRadius: cam.isRecording ? 8 : 32)
+                .fill(cam.mode.isVideo ? Color.red : Color.white)
+                .frame(width: cam.isRecording ? 32 : 64, height: cam.isRecording ? 32 : 64)
+                .opacity(cam.isBusy ? 0.5 : 1)
+        }
+        .animation(.easeOut(duration: 0.2), value: cam.isRecording)
+    }
+}
