@@ -68,7 +68,7 @@ struct DiagnosticsView: View {
         }
         .task {
             let found = await Task.detached { Diagnostics.run() }.value
-            lines = found
+            lines = found + (await PipelineTest.run())
             running = false
         }
     }

@@ -17,6 +17,24 @@ jobs:
           xcodebuild -project MayAnhSach.xcodeproj -scheme MayAnhSach -configuration Release \
             -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build \
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build | tee build.log
+      - name: Simulator self test
+        continue-on-error: true
+        timeout-minutes: 12
+        run: |
+          xcodebuild -project MayAnhSach.xcodeproj -scheme MayAnhSach -configuration Release -sdk iphonesimulator \
+            -destination 'generic/platform=iOS Simulator' -derivedDataPath buildsim ARCHS=arm64 CODE_SIGNING_ALLOWED=NO build > sim.log || { grep error: sim.log; exit 1; }
+          ID=$(xcrun simctl list devices available | grep -E "iPhone .*Pro Max" | tail -1 | grep -oE "[0-9A-F-]{36}")
+          xcrun simctl boot $ID; xcrun simctl bootstatus $ID
+          xcrun simctl install $ID buildsim/Build/Products/Release-iphonesimulator/MayAnhSach.app
+          xcrun simctl privacy $ID grant camera vn.trung.mayanhsach || true
+          xcrun simctl privacy $ID grant microphone vn.trung.mayanhsach || true
+          xcrun simctl launch --console-pty $ID vn.trung.mayanhsach --self-test > run.log 2>&1 &
+          for i in $(seq 60); do sleep 4; grep -q "SELFTEST DONE" run.log && break; done
+          sleep 5; xcrun simctl io $ID screenshot screen.png
+          grep SELFTEST run.log || tail -40 run.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: {name: self-test, path: "screen.png\nrun.log", if-no-files-found: ignore}
       - name: Show errors
         if: failure()
         run: grep -E "error:" build.log | sort -u || true

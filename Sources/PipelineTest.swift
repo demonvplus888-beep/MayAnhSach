@@ -1,0 +1,107 @@
+import AVFoundation
+import CoreVideo
+import UIKit
+
+/// Chạy thử trọn đường xử lý ảnh và video bằng dữ liệu giả có chấm tím.
+enum PipelineTest {
+    private static let spot = Spot(x: -0.073, y: -0.219)
+    private static let w = 2016, h = 1512
+
+    static func run() async -> [CheckLine] {
+        var out: [CheckLine] = []
+        func add(_ ok: Bool, _ text: String) { out.append(CheckLine(ok: ok, text: text)) }
+
+        if let heic = photo(shift: 0) {
+            add(purple(heic), "Ảnh thử có chấm tím")
+            let fixed = PhotoFixer.fix(heic, spots: [spot], zoom: 1)
+            add(fixed.map { !purple($0) } ?? false, "Ảnh: đã xoá chấm, lưu HEIC")
+            add(fixed.flatMap(orientation) == 6, "Ảnh: giữ đúng chiều xoay")
+            let burst = (0..<4).compactMap { photo(shift: $0 * 3) }
+            let night = PhotoFixer.night(burst, spots: [spot], zoom: 1)
+            add(night.map { !purple($0) } ?? false, "Chụp đêm: ghép \(burst.count) tấm")
+        } else {
+            add(false, "Không tạo được ảnh thử")
+        }
+
+        for (hdr, slow, name) in [(false, 1, "Video HD"), (true, 1, "Video HDR 10 bit"), (false, 4, "Quay chậm")] {
+            let made = await movie(hdr: hdr, slow: slow)
+            add(made != nil, "\(name): ghi được file")
+            if let made, !hdr, slow == 1 {
+                let clean = await LiveFixer.fix(made, spots: [spot], zoom: 1)
+                add(clean != nil, "Đoạn phim Live Photo: xử lý được")
+                if let clean, clean != made { try? FileManager.default.removeItem(at: clean) }
+            }
+            if let made { try? FileManager.default.removeItem(at: made) }
+        }
+        return out
+    }
+
+    private static func photo(shift: Int) -> Data? {
+        guard let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,
+                                  space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue),
+              let raw = ctx.data?.assumingMemoryBound(to: UInt8.self) else { return nil }
+        let c = Healer.circle(spot, width: w, height: h, zoom: 1)
+        for y in 0..<h {
+            for x in 0..<w {
+                let o = y * ctx.bytesPerRow + x * 4
+                let dot = (x - c.x) * (x - c.x) + (y - c.y) * (y - c.y) < c.r * c.r / 3
+                let v = ((x + shift) / 90 + y / 90) % 2 == 0 ? 0 : 22
+                raw[o] = dot ? 138 : UInt8(190 + v)
+                raw[o + 1] = dot ? 31 : UInt8(178 + v)
+                raw[o + 2] = dot ? 150 : UInt8(140 + v)
+                raw[o + 3] = 255
+            }
+        }
+        return ctx.makeImage().flatMap { PhotoFixer.encode($0, props: [kCGImagePropertyOrientation: 6]) }
+    }
+
+    private static func orientation(_ data: Data) -> Int? {
+        PhotoFixer.open(data, spots: [], zoom: 1)?.props[kCGImagePropertyOrientation] as? Int
+    }
+
+    private static func purple(_ data: Data) -> Bool {
+        guard let image = PhotoFixer.open(data, spots: [], zoom: 1)?.image,
+              let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,
+                                  space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { return true }
+        ctx.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
+        guard let raw = ctx.data?.assumingMemoryBound(to: UInt8.self) else { return true }
+        let c = Healer.circle(spot, width: w, height: h, zoom: 1)
+        let o = c.y * ctx.bytesPerRow + c.x * 4
+        return Int(raw[o + 2]) > Int(raw[o + 1]) + 15
+    }
+
+    private static func movie(hdr: Bool, slow: Int) async -> URL? {
+        let width = 1920, height = 1080
+        guard let recorder = try? Recorder(width: width, height: height, angle: 90, fps: 30 * slow, slow: slow, hdr: hdr, prores: false) else { return nil }
+        let type = hdr ? kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange : kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
+        let memory = HealMemory()
+        for i in 0..<20 {
+            var made: CVPixelBuffer?
+            CVPixelBufferCreate(kCFAllocatorDefault, width, height, type,
+                                [kCVPixelBufferIOSurfacePropertiesKey as String: [String: Any]()] as CFDictionary, &made)
+            guard let pixels = made else { return nil }
+            CVPixelBufferLockBaseAddress(pixels, [])
+            for plane in 0..<2 {
+                if let p = CVPixelBufferGetBaseAddressOfPlane(pixels, plane) {
+                    memset(p, 120, CVPixelBufferGetBytesPerRowOfPlane(pixels, plane) * CVPixelBufferGetHeightOfPlane(pixels, plane))
+                }
+            }
+            CVPixelBufferUnlockBaseAddress(pixels, [])
+            PixelAccess.heal(pixels, spots: [spot], zoom: 1, memory: memory)
+            var format: CMVideoFormatDescription?
+            CMVideoFormatDescriptionCreateForImageBuffer(allocator: kCFAllocatorDefault, imageBuffer: pixels, formatDescriptionOut: &format)
+            guard let format else { return nil }
+            var timing = CMSampleTimingInfo(duration: CMTime(value: 1, timescale: CMTimeScale(30 * slow)),
+                                            presentationTimeStamp: CMTime(value: Int64(i), timescale: CMTimeScale(30 * slow)),
+                                            decodeTimeStamp: .invalid)
+            var buffer: CMSampleBuffer?
+            CMSampleBufferCreateReadyWithImageBuffer(allocator: kCFAllocatorDefault, imageBuffer: pixels, formatDescription: format,
+                                                     sampleTiming: &timing, sampleBufferOut: &buffer)
+            if let buffer { recorder.appendVideo(buffer) }
+            try? await Task.sleep(nanoseconds: 40_000_000)
+        }
+        let ok = await withCheckedContinuation { (c: CheckedContinuation<Bool, Never>) in recorder.finish { c.resume(returning: $0) } }
+        guard ok, let tracks = try? await AVURLAsset(url: recorder.url).load(.tracks), !tracks.isEmpty else { return nil }
+        return recorder.url
+    }
+}
