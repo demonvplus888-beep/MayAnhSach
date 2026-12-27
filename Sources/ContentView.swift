@@ -13,7 +13,7 @@ struct ContentView: View {
                 } else {
                     Backdrop(layer: cam.glow, mirrored: cam.isFront)
                         .frame(width: geo.size.width, height: geo.size.height)
-                    Color.black.opacity(0.45)
+                    Color.black.opacity(0.7)
                     Finder()
                         .frame(width: geo.size.width, height: finderHeight(geo.size))
                         .offset(y: finderTop(geo.size))
