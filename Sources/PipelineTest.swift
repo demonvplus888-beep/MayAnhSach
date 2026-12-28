@@ -30,6 +30,8 @@ enum PipelineTest {
 
         out += styles() + ghosts()
         out.append(await earlySound())
+        let caught = MASAttempt { NSException(name: .genericException, reason: "thử", userInfo: nil).raise() }
+        out.append(CheckLine(ok: caught == "thử" && MASAttempt {} == nil, text: "Hệ thống từ chối cài đặt thì app không văng"))
 
         for (hdr, slow, name) in [(false, 1, "Video HD"), (true, 1, "Video HDR 10 bit"), (false, 4, "Quay chậm")] {
             let made = await movie(hdr: hdr, slow: slow)

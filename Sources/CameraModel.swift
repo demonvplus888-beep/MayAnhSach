@@ -46,7 +46,7 @@ final class CameraModel: NSObject, ObservableObject {
     @Published var flash: AVCaptureDevice.FlashMode = .auto
     @Published var timer = 0
     @Published var live = Setting.bool("live", true) { didSet { Setting.set("live", live) } }
-    @Published var full48 = Setting.bool("full48", false) { didSet { Setting.set("full48", full48) } }
+    @Published var full48 = false   // chỉ cho cảnh đang chụp: zoom dưới 1x hay đổi chế độ thì tự tắt
     @Published var hdr = Setting.bool("hdr", true) { didSet { Setting.set("hdr", hdr) } }
     @Published var prores = false
     @Published var night = false
@@ -103,6 +103,9 @@ final class CameraModel: NSObject, ObservableObject {
     }
     private var applied: Setup?      // chỉ dùng trên luồng chính
     private var smallPhoto: CMVideoDimensions?
+    // Chỉ dùng trên sessionQueue: định dạng ảnh hệ thống đã chọn cho từng ống, để lần sau cài thẳng một lần
+    private var photoFormats: [String: AVCaptureDevice.Format] = [:]
+    private var directPhoto = true
 
     // Dùng chung giữa các luồng, bảo vệ bằng khoá
     private struct Shared {
@@ -295,6 +298,11 @@ final class CameraModel: NSObject, ObservableObject {
     /// Ống kính hợp với mức zoom và chế độ hiện tại
     private func lens(for total: Double) -> Lens? {
         if isFront { return frontLens }
+        // 48MP chỉ có ở cam chính. Giữ nó khi zoom xuống góc rộng sẽ bắt camera tắt bật liên tục
+        if full48, mode != .photo || total < 0.999 {
+            full48 = false
+            message = "Đã tắt 48MP để zoom và đổi chế độ mượt."
+        }
         let real = backLenses.last { $0.base <= total + 0.001 } ?? backLenses.first
         if real?.id == "tele" { return real }
         return comboFits() ? combo : real
@@ -493,8 +501,12 @@ final class CameraModel: NSObject, ObservableObject {
                     self.input = new
                 }
             }
-            var formatOK = true, exact = true
+            var formatOK = true, exact = true, direct = false
             if current.isVideo {
+                if !self.videoOutput.automaticallyConfiguresOutputBufferDimensions {
+                    self.videoOutput.deliversPreviewSizedOutputBuffers = false
+                    self.videoOutput.automaticallyConfiguresOutputBufferDimensions = true
+                }
                 self.session.sessionPreset = .inputPriority
                 self.session.automaticallyConfiguresCaptureDeviceForWideColor = false
                 formatOK = self.setFormat(next.device, width: want.width, fps: rate, hdr: want.hdr, zoom: digital)
@@ -506,14 +518,19 @@ final class CameraModel: NSObject, ObservableObject {
                     formatOK = self.setFormat(next.device, width: 1920, fps: current == .slow ? 120 : 30, hdr: false, zoom: digital)
                     DispatchQueue.main.async { self.message = "Ống kính này không hỗ trợ mức đã chọn, đang dùng HD." }
                 }
+            } else if let known = self.photoFormats[next.id], self.directPhoto, self.setPhoto(next.device, known, want, zoom: digital) {
+                direct = true
+                self.usesHDR = false
             } else if self.session.canSetSessionPreset(.photo) {
+                self.videoOutput.automaticallyConfiguresOutputBufferDimensions = true
                 self.session.automaticallyConfiguresCaptureDeviceForWideColor = true
                 self.session.sessionPreset = .photo
                 self.usesHDR = false
             }
             // Kiểu ảnh phải áp dụng xong mới biết kích thước; video thì đã biết hết nên gộp một lần cho nhanh
-            if !current.isVideo {
+            if !current.isVideo, !direct {
                 self.session.commitConfiguration()
+                self.photoFormats[next.id] = next.device.activeFormat
                 self.applyZoom(digital)
                 self.session.beginConfiguration()
                 self.setPhotoSize(next.device, full: want.full)
@@ -524,7 +541,7 @@ final class CameraModel: NSObject, ObservableObject {
                 self.videoOutput.videoSettings = [kCVPixelBufferPixelFormatTypeKey as String: format]
             }
             let movie = want.live && self.photoOutput.isLivePhotoCaptureSupported
-            if self.photoOutput.isLivePhotoCaptureEnabled != movie { self.photoOutput.isLivePhotoCaptureEnabled = movie }
+            if !current.isVideo || !movie, self.photoOutput.isLivePhotoCaptureEnabled != movie { self.photoOutput.isLivePhotoCaptureEnabled = movie }
             if let c = self.videoOutput.connection(with: .video) {
                 if c.isVideoRotationAngleSupported(0), c.videoRotationAngle != 0 { c.videoRotationAngle = 0 }
                 // Kiểu cinematic giữ hình lại rất lâu mới trả ra, làm lệch tiếng và trễ mọi thao tác
@@ -537,6 +554,19 @@ final class CameraModel: NSObject, ObservableObject {
                 if c.isVideoStabilizationSupported, c.preferredVideoStabilizationMode != steady { c.preferredVideoStabilizationMode = steady }
             }
             self.session.commitConfiguration()
+            if direct, want.live, !self.photoOutput.isLivePhotoCaptureEnabled {
+                // Cài thẳng mà mất Live Photo thì từ nay quay lại cách cũ
+                self.directPhoto = false
+                self.session.beginConfiguration()
+                self.videoOutput.automaticallyConfiguresOutputBufferDimensions = true
+                self.session.automaticallyConfiguresCaptureDeviceForWideColor = true
+                self.session.sessionPreset = .photo
+                self.session.commitConfiguration()
+                self.session.beginConfiguration()
+                self.setPhotoSize(next.device, full: want.full)
+                if self.photoOutput.isLivePhotoCaptureSupported { self.photoOutput.isLivePhotoCaptureEnabled = true }
+                self.session.commitConfiguration()
+            }
             let t2 = CFAbsoluteTimeGetCurrent()
             if !current.isVideo { self.quickenPreview(next.device) }
             // Bỏ khoá nét, khoá sáng còn lại từ lần trước
@@ -554,7 +584,7 @@ final class CameraModel: NSObject, ObservableObject {
             self.applyZoom(digital)
             if !self.session.isRunning { self.session.startRunning() }
             let t3 = CFAbsoluteTimeGetCurrent()
-            let line = String(format: "\(from) sang \(want.kind) \(want.lens)\(want.full ? " 48MP" : ""): chờ %.2f, đổi %.2f, chỉnh %.2f", t1 - t0, t2 - t1, t3 - t2)
+            let line = String(format: "\(from) sang \(want.kind) \(want.lens)\(want.full ? " 48MP" : "")\(direct ? " (thẳng)" : ""): chờ %.2f, đổi %.2f, chỉnh %.2f", t1 - t0, t2 - t1, t3 - t2)
             DispatchQueue.main.async { self.journal = Array((self.journal + [line]).suffix(12)) }
             self.lock.withLock {
                 self.shared.hush = false
@@ -581,6 +611,28 @@ final class CameraModel: NSObject, ObservableObject {
               (try? d.lockForConfiguration()) != nil else { return }
         d.activeVideoMinFrameDuration = CMTime(value: 1, timescale: 60)
         d.unlockForConfiguration()
+    }
+
+    /// Cài kiểu ảnh trong một lần, không qua kiểu có sẵn của hệ thống. Hỏng thì trả về false để dùng cách cũ. Chạy trên sessionQueue
+    private func setPhoto(_ d: AVCaptureDevice, _ f: AVCaptureDevice.Format, _ want: Setup, zoom: Double) -> Bool {
+        guard (try? d.lockForConfiguration()) != nil else { return false }
+        let fault = MASAttempt {
+            self.session.sessionPreset = .inputPriority
+            self.session.automaticallyConfiguresCaptureDeviceForWideColor = false
+            d.activeFormat = f
+            if f.supportedColorSpaces.contains(.P3_D65) { d.activeColorSpace = .P3_D65 }
+            d.videoZoomFactor = min(max(CGFloat(zoom), d.minAvailableVideoZoomFactor), d.maxAvailableVideoZoomFactor)
+            // Khung hình cho phần xem trước chỉ cần cỡ màn hình
+            self.videoOutput.automaticallyConfiguresOutputBufferDimensions = false
+            self.videoOutput.deliversPreviewSizedOutputBuffers = true
+            self.setPhotoSize(d, full: want.full)
+        }
+        d.unlockForConfiguration()
+        if let fault {
+            directPhoto = false
+            DispatchQueue.main.async { self.journal.append("Không cài thẳng được: " + fault) }
+        }
+        return fault == nil
     }
 
     /// Chạy trên sessionQueue
