@@ -181,9 +181,12 @@ final class CameraModel: NSObject, ObservableObject {
     /// Cuộc gọi, app khác giành camera, hoặc lỗi hệ thống
     private func watch() {
         let center = NotificationCenter.default
-        _ = center.addObserver(forName: AVCaptureSession.wasInterruptedNotification, object: session, queue: .main) { [weak self] _ in
+        _ = center.addObserver(forName: AVCaptureSession.wasInterruptedNotification, object: session, queue: .main) { [weak self] note in
             guard let self else { return }
             if self.isRecording { self.toggleRecording() }
+            // Thoát ra màn hình chính hay khoá app thì không phải lỗi, không cần báo
+            let why = (note.userInfo?[AVCaptureSessionInterruptionReasonKey] as? NSNumber)?.intValue
+            if why == AVCaptureSession.InterruptionReason.videoDeviceNotAvailableInBackground.rawValue { return }
             self.message = "Camera đang bị ứng dụng khác dùng."
         }
         _ = center.addObserver(forName: AVCaptureSession.interruptionEndedNotification, object: session, queue: .main) { [weak self] _ in
@@ -298,12 +301,18 @@ final class CameraModel: NSObject, ObservableObject {
     }
 
     /// Chỉ dùng ống ảo khi nó cho đủ chất lượng như ống thật
-    private func comboFits() -> Bool {
-        guard let combo, let wide = allLenses.first(where: { $0.id == "wide" }) else { return false }
-        if mode == .photo, full48 || night { return false }   // 48 MP và phơi sáng tay cần ống thật
+    private func comboFits() -> Bool { comboFault() == nil }
+
+    /// Lý do chưa dùng được ống ảo, nil là dùng được
+    private func comboFault() -> String? {
+        guard let combo, let wide = allLenses.first(where: { $0.id == "wide" }) else { return "máy không có" }
+        if !mode.isVideo {
+            if night { return "đang bật chụp đêm" }   // phơi sáng tay cần ống thật
+            if full48, !combo.device.formats.contains(where: { $0.supportedMaxPhotoDimensions.contains { $0.width >= 8000 } }) { return "đang bật 48MP" }
+        }
         let width = mode == .video && fourK ? 3840 : 1920, rate = mode == .slow ? slowFps : fps, bright = mode == .video && hdr
         let key = mode.isVideo ? "\(width) \(rate) \(bright)" : "photo"
-        if let known = comboChecks[key] { return known }
+        if let known = comboChecks[key] { return known ? nil : "ống ghép kém nét hơn" }
         func sharp(_ f: AVCaptureDevice.Format?) -> Bool { !(f?.secondaryNativeResolutionZoomFactors.isEmpty ?? true) }
         func still(_ d: AVCaptureDevice) -> Bool { d.formats.contains { $0.isHighestPhotoQualitySupported && sharp($0) } }
         var fits: Bool
@@ -314,11 +323,13 @@ final class CameraModel: NSObject, ObservableObject {
             fits = still(combo.device) || !still(wide.device)
         }
         comboChecks[key] = fits
-        return fits
+        return fits ? nil : "ống ghép kém nét hơn"
     }
 
     /// Mức zoom so với cam chính, để tính vị trí bóng đèn. Ống có vết thì dùng zoom của chính ống đó.
-    var seamless: Bool { comboFits() }
+    var seamless: String { comboFault().map { "Không: " + $0 } ?? "Có" }
+    /// Thời gian của những lần đổi camera gần đây, để tìm bước chậm
+    private(set) var journal: [String] = []
 
     private var shotZoom: Double { flaws.isEmpty ? max(1, zoom) : lock.withLock { shared.zoom } }
 
@@ -351,7 +362,11 @@ final class CameraModel: NSObject, ObservableObject {
         }
     }
 
+    private var switchStart = 0.0
     private func endSwitch() {
+        if switching, let last = journal.last, !last.contains("tổng") {
+            journal[journal.count - 1] = last + String(format: ", tổng %.2f giây", CFAbsoluteTimeGetCurrent() - switchStart)
+        }
         switching = false
         withAnimation(.easeOut(duration: 0.22)) { cover = nil }
     }
@@ -422,7 +437,7 @@ final class CameraModel: NSObject, ObservableObject {
         } else {
             // Ảnh và Chân dung dùng chung một cách cài
             plan.kind = "photo"
-            plan.full = full48 && next.id == "wide"
+            plan.full = full48 && (next.id == "wide" || next.id == "combo")
             plan.live = live && !plan.full
         }
         let want = plan
@@ -439,7 +454,10 @@ final class CameraModel: NSObject, ObservableObject {
             return
         }
         let same = applied?.lens == want.lens
+        let from = applied.map { "\($0.kind) \($0.lens)" } ?? "mở app"
         applied = want
+        let t0 = CFAbsoluteTimeGetCurrent()
+        switchStart = t0
         switching = true
         isReady = false
         locked = false
@@ -465,6 +483,7 @@ final class CameraModel: NSObject, ObservableObject {
             DispatchQueue.main.async { if self.switching { withAnimation(.easeOut(duration: 0.1)) { self.cover = image } } }
         }
         sessionQueue.async {
+            let t1 = CFAbsoluteTimeGetCurrent()
             self.session.beginConfiguration()
             // Vẫn ống kính cũ thì không tháo ra lắp lại
             if !same || self.input?.device != next.device {
@@ -498,7 +517,6 @@ final class CameraModel: NSObject, ObservableObject {
                 self.applyZoom(digital)
                 self.session.beginConfiguration()
                 self.setPhotoSize(next.device, full: want.full)
-                if self.photoOutput.isResponsiveCaptureSupported, !self.photoOutput.isResponsiveCaptureEnabled { self.photoOutput.isResponsiveCaptureEnabled = true }
             }
             let format = self.usesHDR ? kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange : kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
             let using = (self.videoOutput.videoSettings?[kCVPixelBufferPixelFormatTypeKey as String] as? NSNumber)?.uint32Value
@@ -519,6 +537,7 @@ final class CameraModel: NSObject, ObservableObject {
                 if c.isVideoStabilizationSupported, c.preferredVideoStabilizationMode != steady { c.preferredVideoStabilizationMode = steady }
             }
             self.session.commitConfiguration()
+            let t2 = CFAbsoluteTimeGetCurrent()
             if !current.isVideo { self.quickenPreview(next.device) }
             // Bỏ khoá nét, khoá sáng còn lại từ lần trước
             if (try? next.device.lockForConfiguration()) != nil {
@@ -534,6 +553,9 @@ final class CameraModel: NSObject, ObservableObject {
             }
             self.applyZoom(digital)
             if !self.session.isRunning { self.session.startRunning() }
+            let t3 = CFAbsoluteTimeGetCurrent()
+            let line = String(format: "\(from) sang \(want.kind) \(want.lens)\(want.full ? " 48MP" : ""): chờ %.2f, đổi %.2f, chỉnh %.2f", t1 - t0, t2 - t1, t3 - t2)
+            DispatchQueue.main.async { self.journal = Array((self.journal + [line]).suffix(12)) }
             self.lock.withLock {
                 self.shared.hush = false
                 self.shared.quiet = current.isVideo ? 1 : 2
@@ -824,6 +846,7 @@ final class CameraModel: NSObject, ObservableObject {
         if night, mode == .photo { captureNight(); return }
         let list = flaws, wanted = flash, blur = mode == .portrait ? blurStrength : nil
         let z = shotZoom
+        let z48 = zoom >= 1.9   // từ 2x thì phần giữa cảm biến chỉ còn 12 MP, chụp 48 MP chỉ chậm thêm
         inFlight += 1
         sessionQueue.async {
             guard self.session.isRunning, let d = self.input?.device,
@@ -835,7 +858,7 @@ final class CameraModel: NSObject, ObservableObject {
             if let angle = self.rotation?.videoRotationAngleForHorizonLevelCapture, c.isVideoRotationAngleSupported(angle) {
                 c.videoRotationAngle = angle
             }
-            let settings = self.makeSettings(.quality, small: blur != nil)
+            let settings = self.makeSettings(.quality, small: blur != nil || z48)
             if self.photoOutput.isLivePhotoCaptureEnabled, blur == nil {
                 settings.livePhotoMovieFileURL = FileManager.default.temporaryDirectory
                     .appendingPathComponent(UUID().uuidString + ".mov")

@@ -204,9 +204,9 @@ do {
     let tiny = run({ _ in [(0.996, 0.3), (0.004, 60)] }, seconds: 12)
     check(tiny.log.last! < -0.45 && tiny.log.last! > -0.75, "Chống cháy: đèn nhỏ 0,4% khung hình cũng hạ \(String(format: "%.2f", -tiny.log.last!)) EV")
     let tinyHDR = run({ _ in [(0.996, 0.75), (0.004, 60)] }, seconds: 12, hdr: true)
-    check(tinyHDR.log.last! < -0.45 && tinyHDR.log.last! > -0.85, "Chống cháy HDR: trần nhà có đèn nhỏ hạ \(String(format: "%.2f", -tinyHDR.log.last!)) EV")
+    check(tinyHDR.log.last! < -0.25 && tinyHDR.log.last! > -0.61, "Chống cháy HDR: trần nhà có đèn nhỏ hạ \(String(format: "%.2f", -tinyHDR.log.last!)) EV")
     let laptop = run({ _ in [(0.5, 0.45), (0.4, 0.3), (0.1, 2.1)] }, seconds: 12, hdr: true)
-    check(laptop.clip < 0.01, "Chống cháy HDR: màn hình laptop hết trắng xoá, hạ \(String(format: "%.2f", -laptop.log.last!)) EV")
+    check(laptop.log.last! > -0.61, "Chống cháy HDR: màn hình laptop không bị kéo tối, hạ \(String(format: "%.2f", -laptop.log.last!)) EV")
     let dayHDR = run({ _ in [(0.6, 0.3), (0.4, 0.6)] }, seconds: 10, hdr: true)
     check(dayHDR.log.allSatisfy { $0 == 0 }, "Chống cháy HDR: cảnh bình thường không bị làm tối")
     for q in [tiny, tinyHDR, laptop] {
@@ -219,7 +219,7 @@ do {
         while t < 12 {
             let taken = t - lag, real = past.last { $0.0 <= taken }!.1
             if taken > 0, naive ? Int(t * 30) % 4 == 0 : g.wants(taken) {
-                let v: [(Float, Float)] = [(0.5, 0.45), (0.4, 0.3), (0.1, 2.1)].map { ($0.0, hlg($0.1 * powf(2, real))) }
+                let v: [(Float, Float)] = [(0.5, 0.45), (0.4, 0.3), (0.1, 5)].map { ($0.0, hlg($0.1 * powf(2, real))) }
                 let l = Light(clipped: v.filter { $0.1 >= Clip.hdrFull }.reduce(0) { $0 + $1.0 }, near: v.filter { $0.1 >= Clip.hdrNear }.reduce(0) { $0 + $1.0 }, middle: v[0].1, hdr: true)
                 let b = naive ? g.step(l, dt: 0.13) : g.look(l, taken: taken, clock: t)
                 past.append((t, b)); low = min(low, b)

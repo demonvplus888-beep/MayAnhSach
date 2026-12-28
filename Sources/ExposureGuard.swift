@@ -4,10 +4,10 @@ import Foundation
 enum Clip {
     static let full: Float = 0.985
     static let near: Float = 0.92
-    /// HDR (HLG): trắng thường nằm ở 0,75. Từ 0,88 trở lên thì màn hình và máy thường đã thấy trắng xoá.
-    static let hdrFull: Float = 0.88
-    static let hdrNear: Float = 0.82
-    static let hdrMiddle: Float = 0.62
+    /// HDR (HLG): trắng thường nằm ở 0,75 nhưng còn chỗ tới 1. Chỉ từ 0,96 mới là cháy thật.
+    static let hdrFull: Float = 0.96
+    static let hdrNear: Float = 0.90
+    static let hdrMiddle: Float = 0.72
 }
 
 /// Độ sáng của một khung hình
@@ -49,7 +49,7 @@ struct ExposureGuard {
         // Độ sáng của cảnh nếu không hạ, để cảnh tối không bị kéo xuống quá tay
         let scene: Float = l.hdr ? l.middle - bias * 0.14 : l.middle * powf(2, -bias * 0.45)
         let dark: Float = l.hdr ? 0.30 : 0.15, dim: Float = l.hdr ? 0.50 : 0.42
-        var floor: Float = scene < dark ? -0.35 : (scene < dim ? -0.6 : -1.5)
+        var floor: Float = scene < dark ? -0.35 : (scene < dim ? -0.6 : (l.hdr ? -0.6 : -1.5))
 
         if bias > -0.05 {
             startClip = l.clipped
@@ -62,11 +62,11 @@ struct ExposureGuard {
         // Vùng cháy nhỏ thường là đèn, vùng lớn thường là cửa sổ hay bầu trời nên thử hạ sâu hơn
         let small = startClip < 0.03
         let rest: Float = small ? -0.45 - 0.2 * min(1, startClip / 0.01) : -0.7
-        if bias <= (small ? rest : -1.3), l.clipped > startClip * 0.75 { stuck = true }
-        if stuck { floor = max(floor, rest) }
+        if bias <= (l.hdr ? -0.35 : (small ? rest : -1.3)), l.clipped > startClip * 0.75 { stuck = true }
+        if stuck { floor = max(floor, l.hdr ? -0.35 : rest) }
 
         // HDR: cả hình sáng gần mức trắng thì hạ thêm để còn chỗ cho vùng sáng
-        let calm: Float = l.hdr ? max(-0.6, min(0, (Clip.hdrMiddle - scene) / 0.14)) : 0
+        let calm: Float = l.hdr ? max(-0.25, min(0, (Clip.hdrMiddle - scene) / 0.14)) : 0
 
         if l.clipped > Self.high, bias > floor {
             let speed = min(1.5, 0.35 + (l.clipped - Self.high) * 20)
