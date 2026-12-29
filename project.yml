@@ -10,8 +10,8 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: vn.trung.mayanhsach
         SWIFT_OBJC_BRIDGING_HEADER: Sources/Attempt.h
-        MARKETING_VERSION: "1.5"
-        CURRENT_PROJECT_VERSION: "7"
+        MARKETING_VERSION: "1.6"
+        CURRENT_PROJECT_VERSION: "8"
         SWIFT_VERSION: "5.0"
         TARGETED_DEVICE_FAMILY: "1"
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon

@@ -106,6 +106,7 @@ final class CameraModel: NSObject, ObservableObject {
     // Chỉ dùng trên sessionQueue: định dạng ảnh hệ thống đã chọn cho từng ống, để lần sau cài thẳng một lần
     private var photoFormats: [String: AVCaptureDevice.Format] = [:]
     private var directPhoto = true
+    private var liveInOne = true     // bật được Live ngay trong lần cài đầu
 
     // Dùng chung giữa các luồng, bảo vệ bằng khoá
     private struct Shared {
@@ -501,7 +502,7 @@ final class CameraModel: NSObject, ObservableObject {
                     self.input = new
                 }
             }
-            var formatOK = true, exact = true, direct = false
+            var formatOK = true, exact = true, direct = false, stage = 0.0
             if current.isVideo {
                 if !self.videoOutput.automaticallyConfiguresOutputBufferDimensions {
                     self.videoOutput.deliversPreviewSizedOutputBuffers = false
@@ -518,7 +519,7 @@ final class CameraModel: NSObject, ObservableObject {
                     formatOK = self.setFormat(next.device, width: 1920, fps: current == .slow ? 120 : 30, hdr: false, zoom: digital)
                     DispatchQueue.main.async { self.message = "Ống kính này không hỗ trợ mức đã chọn, đang dùng HD." }
                 }
-            } else if let known = self.photoFormats[next.id], self.directPhoto, self.setPhoto(next.device, known, want, zoom: digital) {
+            } else if let known = self.photoFormats[next.id], self.directPhoto, !want.live, self.setPhoto(next.device, known, want, zoom: digital) {
                 direct = true
                 self.usesHDR = false
             } else if self.session.canSetSessionPreset(.photo) {
@@ -528,31 +529,24 @@ final class CameraModel: NSObject, ObservableObject {
                 self.usesHDR = false
             }
             // Kiểu ảnh phải áp dụng xong mới biết kích thước; video thì đã biết hết nên gộp một lần cho nhanh
+            var fast = false
             if !current.isVideo, !direct {
+                // Làm hết những gì làm được ngay trong lần đầu: mỗi lần áp dụng là camera khựng thêm nửa giây
+                self.dress(want, next.device)
+                if want.live, self.liveInOne, self.photoFormats[next.id] != nil, !self.photoOutput.isLivePhotoCaptureEnabled {
+                    fast = MASAttempt { self.photoOutput.isLivePhotoCaptureEnabled = true } == nil
+                    if !fast { self.liveInOne = false }
+                }
                 self.session.commitConfiguration()
+                stage = CFAbsoluteTimeGetCurrent() - t1
                 self.photoFormats[next.id] = next.device.activeFormat
                 self.applyZoom(digital)
                 self.session.beginConfiguration()
                 self.setPhotoSize(next.device, full: want.full)
             }
-            let format = self.usesHDR ? kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange : kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
-            let using = (self.videoOutput.videoSettings?[kCVPixelBufferPixelFormatTypeKey as String] as? NSNumber)?.uint32Value
-            if using != format, self.videoOutput.availableVideoPixelFormatTypes.contains(format) {
-                self.videoOutput.videoSettings = [kCVPixelBufferPixelFormatTypeKey as String: format]
-            }
+            self.dress(want, next.device)
             let movie = want.live && self.photoOutput.isLivePhotoCaptureSupported
             if !current.isVideo || !movie, self.photoOutput.isLivePhotoCaptureEnabled != movie { self.photoOutput.isLivePhotoCaptureEnabled = movie }
-            if let c = self.videoOutput.connection(with: .video) {
-                if c.isVideoRotationAngleSupported(0), c.videoRotationAngle != 0 { c.videoRotationAngle = 0 }
-                // Kiểu cinematic giữ hình lại rất lâu mới trả ra, làm lệch tiếng và trễ mọi thao tác
-                let steady: AVCaptureVideoStabilizationMode = want.hold ? .standard : .off
-                if c.isVideoStabilizationSupported, c.preferredVideoStabilizationMode != steady { c.preferredVideoStabilizationMode = steady }
-            }
-            if let c = self.finder.connection {
-                if c.isVideoRotationAngleSupported(90), c.videoRotationAngle != 90 { c.videoRotationAngle = 90 }
-                let steady: AVCaptureVideoStabilizationMode = want.hold && next.device.activeFormat.isVideoStabilizationModeSupported(.previewOptimized) ? .previewOptimized : .off
-                if c.isVideoStabilizationSupported, c.preferredVideoStabilizationMode != steady { c.preferredVideoStabilizationMode = steady }
-            }
             self.session.commitConfiguration()
             if direct, want.live, !self.photoOutput.isLivePhotoCaptureEnabled {
                 // Cài thẳng mà mất Live Photo thì từ nay quay lại cách cũ
@@ -584,7 +578,7 @@ final class CameraModel: NSObject, ObservableObject {
             self.applyZoom(digital)
             if !self.session.isRunning { self.session.startRunning() }
             let t3 = CFAbsoluteTimeGetCurrent()
-            let line = String(format: "\(from) sang \(want.kind) \(want.lens)\(want.full ? " 48MP" : "")\(direct ? " (thẳng)" : ""): chờ %.2f, đổi %.2f, chỉnh %.2f", t1 - t0, t2 - t1, t3 - t2)
+            let line = String(format: "\(from) sang \(want.kind) \(want.lens)\(want.full ? " 48MP" : "")\(direct ? " (thẳng)" : "")\(want.live ? " Live" : "")\(fast ? " (gộp)" : ""): chờ %.2f, đổi %.2f (lần đầu %.2f), chỉnh %.2f", t1 - t0, t2 - t1, stage, t3 - t2)
             DispatchQueue.main.async { self.journal = Array((self.journal + [line]).suffix(12)) }
             self.lock.withLock {
                 self.shared.hush = false
@@ -596,6 +590,26 @@ final class CameraModel: NSObject, ObservableObject {
                 if !ok || !precise { self.applied = nil }
                 if !ok { self.endSwitch(); self.message = "Không bật được ống kính này." }
             }
+        }
+    }
+
+    /// Định dạng khung hình, hướng và chống rung. Chỉ đụng tới mục nào khác hiện tại. Chạy trên sessionQueue
+    private func dress(_ want: Setup, _ d: AVCaptureDevice) {
+        let format = self.usesHDR ? kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange : kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
+        let using = (self.videoOutput.videoSettings?[kCVPixelBufferPixelFormatTypeKey as String] as? NSNumber)?.uint32Value
+        if using != format, self.videoOutput.availableVideoPixelFormatTypes.contains(format) {
+            self.videoOutput.videoSettings = [kCVPixelBufferPixelFormatTypeKey as String: format]
+        }
+        if let c = self.videoOutput.connection(with: .video) {
+            if c.isVideoRotationAngleSupported(0), c.videoRotationAngle != 0 { c.videoRotationAngle = 0 }
+            // Kiểu cinematic giữ hình lại rất lâu mới trả ra, làm lệch tiếng và trễ mọi thao tác
+            let steady: AVCaptureVideoStabilizationMode = want.hold ? .standard : .off
+            if c.isVideoStabilizationSupported, c.preferredVideoStabilizationMode != steady { c.preferredVideoStabilizationMode = steady }
+        }
+        if let c = self.finder.connection {
+            if c.isVideoRotationAngleSupported(90), c.videoRotationAngle != 90 { c.videoRotationAngle = 90 }
+            let steady: AVCaptureVideoStabilizationMode = want.hold && d.activeFormat.isVideoStabilizationModeSupported(.previewOptimized) ? .previewOptimized : .off
+            if c.isVideoStabilizationSupported, c.preferredVideoStabilizationMode != steady { c.preferredVideoStabilizationMode = steady }
         }
     }
 
